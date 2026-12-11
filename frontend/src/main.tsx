@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import L from "leaflet";
 import type { FeatureCollection } from "geojson";
+import { ParameterGuide, PreferenceAssistant } from "./preference-tabs";
 import "leaflet/dist/leaflet.css";
 import "./style.css";
 
@@ -114,10 +115,11 @@ function Charts({ districts, metrics }: { districts: District[]; metrics: Data["
   </div>;
 }
 
-function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection }) {
-  const defaults = useMemo(() => Object.fromEntries(data.groups.map(group => [group, 50])), [data]);
+function Dashboard({ data, geometry, defaults, weights, setWeights }: {
+  data: Data; geometry: FeatureCollection; defaults: Record<string, number>;
+  weights: Record<string, number>; setWeights: (weights: Record<string, number>) => void;
+}) {
   const districts = useMemo(() => new Map(data.districts.map(d => [d.id, d])), [data]);
-  const [weights, setWeights] = useState(defaults);
   const [price, setPrice] = useState("");
   const [required, setRequired] = useState<string[]>([]);
   const [active, setActive] = useState<string | null>(null);
@@ -167,10 +169,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
   }, [weights, price, required]);
 
   const comparison = compare.map(id => districts.get(id)!);
-  return <>
-    <header className="top"><div><h1>Районы Москвы</h1><p>Выбор района для поиска жилья</p></div>
-      <a href="#sources">Источники данных</a></header>
-    <main className="dashboard">
+  return <main className="dashboard">
       <aside className="panel settings">
         <div className="heading"><h2>Настройки</h2><button className="link" onClick={() => {
           setWeights(defaults); setPrice(""); setRequired([]);
@@ -250,7 +249,62 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
         <p>Границы · OpenStreetMap, <a href="https://github.com/timurkanaz/Russia_geojson_OSM">слой 2021 года</a>. Например, границы Внукова и Южного Бутова менялись в 2024 году. Плотности взяты из таблиц источника, площадь по этой карте для них не пересчитывается.</p>
         <p>Цены предложения · <a href="https://xn--e1aaogredfgg9i.xn--p1ai/issledovaniya/obyavleniya-i-sdelki-moskva-2026">МетрЭксперт</a>, 12.10.2026. Снимок объявлений о 1–3-комнатных квартирах на вторичном рынке. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
       </section>
-    </main>
+  </main>;
+}
+
+const tabs = [
+  { id: "map", label: "Карта и рейтинг" },
+  { id: "assistant", label: "Помощник" },
+  { id: "guide", label: "Что значат параметры" }
+] as const;
+type Tab = typeof tabs[number]["id"];
+
+function Workspace({ data, geometry }: { data: Data; geometry: FeatureCollection }) {
+  const defaults = useMemo(() => Object.fromEntries(data.groups.map(group => [group, 50])), [data.groups]);
+  const [weights, setWeights] = useState(defaults);
+  const [tab, setTab] = useState<Tab>("map");
+  const buttons = useRef<Partial<Record<Tab, HTMLButtonElement>>>({});
+  const priced = data.districts.filter(district => district.price !== null).length;
+
+  function openTab(id: Tab) {
+    setTab(id);
+    buttons.current[id]?.focus();
+  }
+
+  return <>
+    <header className="top"><div><h1>Районы Москвы</h1><p>Выбор района для поиска жилья</p></div>
+      {tab === "map" && <a href="#sources">Источники данных</a>}
+    </header>
+    <nav className="tab-nav" aria-label="Разделы проекта">
+      <div role="tablist" aria-label="Районы Москвы">
+        {tabs.map(({ id, label }, index) => <button type="button" role="tab" key={id}
+          id={`tab-${id}`} aria-controls={`panel-${id}`} aria-selected={tab === id}
+          tabIndex={tab === id ? 0 : -1}
+          ref={button => { if (button) buttons.current[id] = button; }}
+          onClick={() => setTab(id)}
+          onKeyDown={event => {
+            let next: number;
+            switch (event.key) {
+              case "ArrowRight": next = (index + 1) % tabs.length; break;
+              case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
+              case "Home": next = 0; break;
+              case "End": next = tabs.length - 1; break;
+              default: return;
+            }
+            event.preventDefault();
+            openTab(tabs[next].id);
+          }}>{label}</button>)}
+      </div>
+    </nav>
+    <div role="tabpanel" id="panel-map" aria-labelledby="tab-map" hidden={tab !== "map"}>
+      <Dashboard data={data} geometry={geometry} defaults={defaults} weights={weights} setWeights={setWeights} />
+    </div>
+    <div role="tabpanel" id="panel-assistant" aria-labelledby="tab-assistant" hidden={tab !== "assistant"}>
+      <PreferenceAssistant weights={weights} onOpenMap={() => openTab("map")} />
+    </div>
+    <div role="tabpanel" id="panel-guide" aria-labelledby="tab-guide" hidden={tab !== "guide"} tabIndex={0}>
+      <ParameterGuide priced={priced} total={data.districts.length} />
+    </div>
   </>;
 }
 
@@ -262,7 +316,7 @@ function App() {
       .then(setSnapshot).catch(reason => setError(reason.message));
   }, []);
   if (error) return <p className="boot error" role="alert">{error}</p>;
-  return snapshot ? <Dashboard data={snapshot[0]} geometry={snapshot[1]} /> : <p className="boot">Загрузка районов…</p>;
+  return snapshot ? <Workspace data={snapshot[0]} geometry={snapshot[1]} /> : <p className="boot">Загрузка районов…</p>;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);
