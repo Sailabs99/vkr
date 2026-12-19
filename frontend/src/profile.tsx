@@ -1,3 +1,4 @@
+import { Icon } from "./icon";
 import { useState } from "react";
 import type { FormEvent } from "react";
 
@@ -58,7 +59,7 @@ export function Profile() {
   return <>
     <button type="button" className="profile-trigger" aria-haspopup="dialog" disabled={loading}
       onClick={login}>
-      {user ? "Профиль" : "Войти"}
+      <Icon name="user" />{user ? "Профиль" : "Войти"}
     </button>
     <dialog ref={dialog} className="profile-dialog" aria-labelledby="profile-title"
       onClose={() => { dialog.current?.querySelector("form")?.reset(); setError(""); setSaved(false); setMode("login"); }}

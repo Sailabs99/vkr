@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import L from "leaflet";
 import type { FeatureCollection } from "geojson";
 import { Profile } from "./profile";
+import { Icon } from "./icon";
 import { Comparison, display, extremes, share } from "./comparison";
 import { Catalog, Link, districtPath, navigate, searchKey, slugFromPath } from "./catalog";
 import { DistrictPage } from "./district";
@@ -33,9 +34,9 @@ export type Data = {
 };
 const versionError = "Набор данных изменился. Обновите страницу для нового расчёта.";
 
-const colors = ["#d87567", "#efa968", "#f0d978", "#88bf80", "#167456"];
-const missingColor = "#c8b7db";
-const excludedColor = "#a9adae";
+const colors = ["#c4dabf", "#90c3a6", "#54a588", "#227c69", "#084f41"];
+const missingColor = "#aba69f";
+const excludedColor = "#b2b0ac";
 const color = (result: Result | undefined) => {
   if (result?.status === "excluded") return excludedColor;
   if (result?.status === "missing") return "url(#missing-district)";
@@ -123,6 +124,7 @@ function DistrictMap({ geometry, districts, results, selected, onSelect }: {
       <form onSubmit={event => { event.preventDefault(); if (matches.length) choose(matches[0].id); }}
         onKeyDown={event => { if (event.key === "Escape") setQuery(""); }}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setQuery(""); }}>
+        <Icon name="search" />
         <input type="search" aria-label="Поиск района" placeholder="Найти район" value={query}
           onChange={event => setQuery(event.target.value)} />
         {query.trim() && <div className="matches">
@@ -131,15 +133,15 @@ function DistrictMap({ geometry, districts, results, selected, onSelect }: {
             onClick={() => choose(d.id)}>{d.name}<small>{resultLabel(results.get(d.id))}</small></button>)}
         </div>}
       </form>
-      <button className="link" onClick={() => {
+      <button className="link" aria-label="Вся карта" title="Вся карта" onClick={() => {
         const current = view.current;
         if (current) current.map.fitBounds(current.bounds, { padding: [12, 12] });
-      }}>Вся карта</button>
+      }}><Icon name="expand" /></button>
     </div>
     <svg width="0" height="0" aria-hidden="true" style={{ position: "absolute" }}>
       <defs><pattern id="missing-district" width="7" height="7" patternUnits="userSpaceOnUse">
-        <rect width="7" height="7" fill="#eee9f5" />
-        <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke={missingColor} strokeWidth="3" />
+        <rect width="7" height="7" fill="#f3f0eb" />
+        <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke={missingColor} strokeWidth="1.5" />
       </pattern></defs>
     </svg>
     <div className="map" ref={container} aria-label="Интерактивная карта районов Москвы" />
@@ -234,7 +236,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
   }, []);
   useEffect(() => {
     document.title = inSaved ? "Избранное и сценарии" : inChat ? "Помощник · Районы Москвы" : pageDistrict ? `${pageDistrict.name} · Районы Москвы`
-      : inCatalog ? "Каталог районов Москвы" : "Районы Москвы";
+      : inCatalog ? "Каталог районов Москвы" : "Среда · Районы Москвы";
   }, [pageDistrict, inCatalog, inSaved, inChat]);
   const [results, setResults] = useState<Result[]>([]);
   const [error, setError] = useState("");
@@ -252,6 +254,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
   const selectedResult = selected ? byId.get(selected.id) : undefined;
   const priced = data.districts.filter(d => d.price !== null).length;
   const maxPrice = Math.ceil(Math.max(1, ...data.districts.map(d => d.price ?? 0)) / 10000) * 10000;
+  const sliderPrice = Math.min(maxPrice, Math.max(0, Number(price) || 0));
   const shares = ready ? results[0]?.weights : undefined;
   function toggleDistrict(id: string) {
     const next = compare.includes(id) ? compare.filter(item => item !== id) : [...compare, id];
@@ -309,7 +312,8 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
     requestAnimationFrame(() => comparisonPanel.current?.scrollIntoView({ block: "start" }));
   }
   return <>
-    <header className="top"><div><h1>Районы Москвы</h1><p>Выбор района для поиска жилья</p></div>
+    <header className="top">
+      <h1 className="wordmark"><Link path="/"><span className="visually-hidden">Среда · Районы Москвы</span></Link></h1>
       <nav className="navigation" aria-label="Разделы">
         <Link path="/" current={onMap}>Карта</Link>
         <Link path="/districts" current={inCatalog || !!pageDistrict}>Районы</Link>
@@ -318,7 +322,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
         <Link path="/saved" current={inSaved}>Избранное</Link>
       </nav>
       <div className="top-actions">
-        <a href="#sources">Источники данных</a>
+        <a href="#sources">Источники<span className="visually-hidden"> данных</span></a>
         <Profile />
       </div>
     </header>
@@ -329,14 +333,17 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
        selection={selection} results={byId} restore={restore} />}
     <Catalog visible={inCatalog} data={data} results={byId} selection={selection} pending={pending} limit={price} />
     {!inCatalog && !inSaved && !inChat && <main className={onMap
-      ? `dashboard${settingsOpen ? "" : " hide-settings"}${rankingOpen ? "" : " hide-ranking"}`
+      ? `dashboard map-view${settingsOpen ? "" : " hide-settings"}${rankingOpen ? "" : " hide-ranking"}`
       : "dashboard district-layout"}>
       <aside className="panel settings" id="settings" hidden={onMap && !settingsOpen}>
-        <div className="heading"><h2>Настройки</h2><button className="link" onClick={() => {
+        <div className="heading"><h2>{onMap ? "Критерии" : "Настройки"}</h2><button className="link" title="Сбросить" aria-label="Сбросить" onClick={() => {
           setWeights(defaults); setPrice(""); setRequired([]);
-        }}>Сбросить</button></div>
-        <SaveForm key={user?.id} settings={settings} districts={[]} disabled={!ready} />
-        <h3>Важность критериев</h3>
+        }}>{onMap ? <Icon name="reset" /> : "Сбросить"}</button></div>
+        <div className={onMap ? "save-settings" : undefined}>
+          {onMap && <Icon name="bookmark" />}
+          <SaveForm key={user?.id} settings={settings} districts={[]} disabled={!ready} />
+        </div>
+        <h3 className={onMap ? "visually-hidden" : undefined}>Важность критериев</h3>
         {Object.entries(data.report.disabled).map(([id, reason]) =>
           <p key={id} className="hint">Показатель «{data.metrics[id].label}» исключён. {reason}.</p>)}
         {data.report.disabled_groups.length > 0 &&
@@ -347,6 +354,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
           </details>
           <output>{weights[group]} <b>{shares ? share(shares[group]) : "—"}</b></output>
           <input type="range" min="0" max="100" aria-label={group} value={weights[group]}
+            style={{ backgroundSize: `${weights[group]}% 3px` }}
             onChange={event => setWeights({ ...weights, [group]: Number(event.target.value) })} />
         </div>)}
         <p className="hint">Процент показывает долю группы в оценке. Нажмите на название, чтобы увидеть состав.</p>
@@ -355,8 +363,9 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
           <input type="number" min="1" step="1" placeholder="Без ограничения" value={price} aria-describedby="price-note" onChange={event => setPrice(event.target.value)} />
         </label>
         <input className="budget-slider" type="range" min="0" max={maxPrice} step="1"
+          style={{ backgroundSize: `${sliderPrice / maxPrice * 100}% 3px` }}
           aria-label="Лимит цены за м²" aria-valuetext={price ? `${display(Number(price))} ₽/м²` : "Без ограничения"}
-          value={Math.min(maxPrice, Math.max(0, Number(price) || 0))}
+          value={sliderPrice}
           onChange={event => setPrice(event.target.value === "0" ? "" : event.target.value)} />
         <p className="hint" id="price-note">Медиана цен в объявлениях на 12.10.2026 известна для {priced} из {data.districts.length} районов.
           {price === "" ? " Без лимита цена не влияет на отбор." : " С лимитом районы без цены не попадают в рейтинг."}</p>
@@ -380,20 +389,20 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
         : <section className="panel"><h2>Район не найден</h2><Link path="/districts">Вернуться в каталог</Link></section>)
       : <>
       <section className="panel map-panel">
-        <div className="heading">
-          <button className="link" aria-controls="settings" aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen(!settingsOpen)}>{settingsOpen ? "‹ " : "› "}Настройки</button>
-          <h2>Карта районов</h2>
-          <button className="link" aria-controls="ranking" aria-expanded={rankingOpen}
-            onClick={() => setRankingOpen(!rankingOpen)}>Рейтинг{rankingOpen ? " ›" : " ‹"}</button>
-        </div>
+        <h2 className="visually-hidden">Карта районов Москвы</h2>
+        <button className="link panel-toggle" aria-controls="settings" aria-expanded={settingsOpen}
+          title={settingsOpen ? "Скрыть настройки" : "Показать настройки"}
+          onClick={() => setSettingsOpen(!settingsOpen)}><Icon name="left" /><span>Настройки</span></button>
         <DistrictMap geometry={geometry} districts={districts} results={byId} selected={active} onSelect={setActive} />
+        <button className="link panel-toggle" aria-controls="ranking" aria-expanded={rankingOpen}
+          title={rankingOpen ? "Скрыть рейтинг" : "Показать рейтинг"}
+          onClick={() => setRankingOpen(!rankingOpen)}><Icon name="right" /><span>Рейтинг</span></button>
         <div className="legend" aria-label="Легенда карты">
-          <button className="link" aria-expanded={chatOpen} onClick={() => setChatOpen(!chatOpen)}>Чат с помощником</button>
           <span className="scale"><span>0</span>{colors.map(fill => <i key={fill} style={{ background: fill }} />)}<span>100</span></span>
           <span><i style={{ background: excludedColor }} /> Не подходит</span>
           <span><i className="hatched" /> Нет данных</span>
           <span className="meta">Границы OSM · 2021</span>
+          <button className="link" aria-expanded={chatOpen} onClick={() => setChatOpen(!chatOpen)}><Icon name="chat" />Чат с помощником</button>
         </div>
       </section>
       <aside className="panel ranking" id="ranking" hidden={!rankingOpen}>
@@ -419,7 +428,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
               <button className="quick" aria-label={`${added ? "Убрать из сравнения" : "Сравнить"} · ${district.name}`}
                 title={added ? "Убрать из сравнения" : "Добавить к сравнению"}
                 disabled={!added && compare.length >= 4} aria-pressed={added}
-                onClick={() => toggleDistrict(row.id)}>{added ? "✓" : "+"}</button>
+                onClick={() => toggleDistrict(row.id)}><Icon name={added ? "check" : "plus"} /></button>
             </li>;
           })}
         </ol>
