@@ -1,7 +1,8 @@
 import unittest
+from collections import Counter
 
-from .data import GROUPS, district_key, load_data
-from .ranking import evaluate, group_scores, normalize, normalize_weights
+from .data import GROUPS, REQUIREMENTS, district_key, load_data
+from .ranking import evaluate, group_scores, normalize, normalize_weights, prepare_model
 
 
 class RankingTests(unittest.TestCase):
@@ -20,8 +21,33 @@ class RankingTests(unittest.TestCase):
     def test_normalization(self):
         self.assertEqual(normalize([5, 10, 15, None]), [0, 0.5, 1, None])
         self.assertEqual(normalize([5, 10, 15], maximize=False), [1, 0.5, 0])
-        self.assertEqual(normalize([5, None, 5]), [0.5, None, 0.5])
+        self.assertEqual(normalize([5, None, 5]), [None, None, None])
         self.assertEqual(normalize([None]), [None])
+
+    def test_disabled_columns_and_weight_redistribution(self):
+        for district in self.districts:
+            district["metrics"]["fixed"] = 7
+        model = prepare_model(self.districts, {"first": ("x", "fixed"), "second": ("absent",)})
+        self.assertEqual(model.active, {"first": ["x"]})
+        self.assertEqual(set(model.disabled), {"fixed", "absent"})
+        rows = evaluate(self.districts, model.scores, self.weights)
+        self.assertEqual([r["score"] for r in rows], [100, 0, None])
+        self.assertEqual(rows[0]["weights"], {"first": 1})
+        self.assertEqual([r["rank"] for r in rows], [1, 2, None])
+        with self.assertRaises(ValueError):
+            evaluate(self.districts, model.scores, {"first": 0, "second": 100})
+
+    def test_named_ties_and_exclusion_priority(self):
+        for d, name in zip(self.districts, ["Ясенево", "Арбат", "Беговой"]):
+            d["name"] = name
+        scores = {d["id"]: {"first": 0.5} for d in self.districts}
+        rows = evaluate(self.districts, scores, {"first": 100})
+        self.assertEqual([row["id"] for row in rows], ["b", "c", "a"])
+        self.districts[2]["flags"]["rail"] = False
+        rows = evaluate(self.districts, scores, {"first": 100}, 100, ("rail",))
+        third = next(row for row in rows if row["id"] == "c")
+        self.assertEqual((third["status"], third["rank"]), ("excluded", None))
+        self.assertEqual(len(third["reasons"]), 2)
 
     def test_weights(self):
         self.assertEqual(normalize_weights(self.weights), {"first": 0.25, "second": 0.75})
@@ -64,6 +90,30 @@ class RankingTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_density_does_not_confirm_presence_or_absence(self):
+        districts, _, _ = load_data()
+        self.assertFalse(REQUIREMENTS)
+        values = [d["metrics"]["transit-count"] for d in districts]
+        self.assertIn(0, values)
+        self.assertGreater(max(values), 0)
+        for district in districts:
+            self.assertIsNone(district["flags"]["Станции или крупные транспортные узлы"])
+            self.assertTrue(all(flag is None for flag in district["flags"].values()))
+
+    def test_budget_coverage_and_unchanged_scores(self):
+        districts, _, _ = load_data()
+        scores = group_scores(districts, GROUPS)
+        weights = dict.fromkeys(GROUPS, 50)
+        baseline = evaluate(districts, scores, weights)
+        self.assertTrue(all(row["status"] == "eligible" for row in baseline))
+        expected = {row["id"]: row["score"] for row in baseline}
+        for limit, eligible in [(1, 0), (400_000, 8), (1_000_000, 20)]:
+            with self.subTest(limit=limit):
+                rows = evaluate(districts, scores, weights, max_price=limit)
+                self.assertEqual(Counter(row["status"] for row in rows),
+                                 Counter(eligible=eligible, excluded=20 - eligible, missing=105))
+                self.assertEqual({row["id"]: row["score"] for row in rows}, expected)
+
     def test_real_geometry_and_statistics_match(self):
         districts, geography, metrics = load_data()
         self.assertEqual(district_key("район Хорошёво–Мнёвники"), district_key("Хорошево-Мневники"))

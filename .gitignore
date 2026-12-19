@@ -2,3 +2,6 @@ __pycache__/
 .venv/
 node_modules/
 dist/
+/data/accounts.sqlite3*
+/data/analytics.sqlite3*
+/data/processed/study-*.csv

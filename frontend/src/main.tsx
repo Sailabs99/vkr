@@ -2,28 +2,38 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import L from "leaflet";
 import type { FeatureCollection } from "geojson";
+import { Profile } from "./profile";
+import { Comparison, display, extremes, share } from "./comparison";
 import "leaflet/dist/leaflet.css";
 import "./style.css";
 
-type District = { id: string; name: string; metrics: Record<string, number | null>; price: number | null; listing_count: number | null };
-type Result = {
+export type District = { id: string; name: string; metrics: Record<string, number | null>; price: number | null; listing_count: number | null };
+export type Result = {
+  weights: Record<string, number>;
+  group_scores: Record<string, number | null>;
+  rank: number | null;
+  version: string;
   id: string;
   score: number | null;
   status: "eligible" | "excluded" | "missing";
   reasons: string[];
   contributions: Record<string, number | null>;
 };
-type Metric = { label: string; updated: string; source: string };
-type Data = { districts: District[]; groups: string[]; requirements: string[]; metrics: Record<string, Metric> };
+type Metric = { label: string; updated: string; source: string; direction: "min" | "max" };
+export type Data = {
+  version: string;
+  report: { active: Record<string, string[]>; disabled: Record<string, string>; disabled_groups: string[] };
+  districts: District[]; groups: string[]; requirements: string[]; metrics: Record<string, Metric>;
+};
+const versionError = "Набор данных изменился. Обновите страницу для нового расчёта.";
 
-const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
-const display = (value: number | null | undefined) => value == null ? "Нет данных" : number.format(value);
-const colors = ["#d9eee8", "#a9d8c8", "#64b99f", "#26896d", "#075843"];
+const colors = ["#d87567", "#efa968", "#f0d978", "#88bf80", "#167456"];
 const missingColor = "#c8b7db";
 const excludedColor = "#a9adae";
 const color = (result: Result | undefined) => {
   if (result?.status === "excluded") return excludedColor;
-  if (result?.status !== "eligible" || result.score == null) return missingColor;
+  if (result?.status === "missing") return "url(#missing-district)";
+  if (!result || result.score == null) return excludedColor;
   return colors[Math.min(4, Math.floor(result.score / 20))];
 };
 const resultLabel = (result?: Result) => {
@@ -41,12 +51,24 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
   return response.json();
 }
 
+const searchKey = (name: string) => name.toLowerCase().replaceAll("ё", "е").replace(/[^а-яa-z0-9]/g, "");
+
 function DistrictMap({ geometry, districts, results, selected, onSelect }: {
   geometry: FeatureCollection; districts: Map<string, District>; results: Map<string, Result>;
   selected: string | null; onSelect: (id: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
-  const polygons = useRef(new Map<string, L.Path>());
+  const polygons = useRef(new Map<string, L.Polygon>());
+  const view = useRef<{ map: L.Map; bounds: L.LatLngBounds } | null>(null);
+  const [query, setQuery] = useState("");
+  const term = searchKey(query);
+  const matches = term ? Array.from(districts.values()).filter(d => searchKey(d.name).includes(term))
+    .sort((a, b) => searchKey(a.name).indexOf(term) - searchKey(b.name).indexOf(term)
+      || a.name.localeCompare(b.name, "ru")).slice(0, 7) : [];
+  function choose(id: string) {
+    setQuery("");
+    onSelect(id);
+  }
 
   useEffect(() => {
     if (!container.current) return;
@@ -60,7 +82,7 @@ function DistrictMap({ geometry, districts, results, selected, onSelect }: {
     const layer = L.geoJSON(geometry, {
       style: { color: "#fcfcf6", weight: 1, fillOpacity: 0.96 },
       onEachFeature(feature, polygon) {
-        if (!(polygon instanceof L.Path)) return;
+        if (!(polygon instanceof L.Polygon)) return;
         const id: string = feature.properties.id;
         layers.set(id, polygon);
         polygon.on("click", () => onSelect(id));
@@ -68,10 +90,16 @@ function DistrictMap({ geometry, districts, results, selected, onSelect }: {
       }
     }).addTo(instance);
     instance.fitBounds(layer.getBounds(), { padding: [12, 12] });
+    view.current = { map: instance, bounds: layer.getBounds() };
     const observer = new ResizeObserver(() => instance.invalidateSize());
     observer.observe(container.current);
-    return () => { observer.disconnect(); instance.remove(); layers.clear(); };
+    return () => { observer.disconnect(); instance.remove(); layers.clear(); view.current = null; };
   }, [geometry, onSelect]);
+
+  useEffect(() => {
+    const polygon = selected && polygons.current.get(selected);
+    if (polygon) view.current?.map.fitBounds(polygon.getBounds(), { padding: [28, 28], maxZoom: 12 });
+  }, [selected]);
 
   useEffect(() => {
     for (const [id, polygon] of polygons.current) {
@@ -86,7 +114,32 @@ function DistrictMap({ geometry, districts, results, selected, onSelect }: {
     }
   }, [results, selected, districts]);
 
-  return <div className="map" ref={container} aria-label="Интерактивная карта районов Москвы" />;
+  return <>
+    <div className="map-tools">
+      <form onSubmit={event => { event.preventDefault(); if (matches.length) choose(matches[0].id); }}
+        onKeyDown={event => { if (event.key === "Escape") setQuery(""); }}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setQuery(""); }}>
+        <input type="search" aria-label="Поиск района" placeholder="Найти район" value={query}
+          onChange={event => setQuery(event.target.value)} />
+        {query.trim() && <div className="matches">
+          {!matches.length && <p role="status">Район не найден</p>}
+          {matches.map(d => <button key={d.id} type="button" onMouseDown={event => event.preventDefault()}
+            onClick={() => choose(d.id)}>{d.name}<small>{resultLabel(results.get(d.id))}</small></button>)}
+        </div>}
+      </form>
+      <button className="link" onClick={() => {
+        const current = view.current;
+        if (current) current.map.fitBounds(current.bounds, { padding: [12, 12] });
+      }}>Вся карта</button>
+    </div>
+    <svg width="0" height="0" aria-hidden="true" style={{ position: "absolute" }}>
+      <defs><pattern id="missing-district" width="7" height="7" patternUnits="userSpaceOnUse">
+        <rect width="7" height="7" fill="#eee9f5" />
+        <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke={missingColor} strokeWidth="3" />
+      </pattern></defs>
+    </svg>
+    <div className="map" ref={container} aria-label="Интерактивная карта районов Москвы" />
+  </>;
 }
 
 function Charts({ districts, metrics }: { districts: District[]; metrics: Data["metrics"] }) {
@@ -123,6 +176,8 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
   const [active, setActive] = useState<string | null>(null);
   const [compare, setCompare] = useState<string[]>([]);
   const [showCompare, setShowCompare] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [rankingOpen, setRankingOpen] = useState(true);
   const [results, setResults] = useState<Result[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -130,9 +185,22 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
   const comparisonPanel = useRef<HTMLElement>(null);
   const byId = useMemo(() => new Map(results.map(row => [row.id, row])), [results]);
   const eligible = results.filter(row => row.status === "eligible");
+  const excluded = results.filter(row => row.status === "excluded").length;
+  const missing = results.filter(row => row.status === "missing");
+  const budgetOnly = price !== "" && required.length === 0;
+  const missingPrices = budgetOnly && missing.every(row => districts.get(row.id)?.price === null);
+  const ready = !loading && !error;
   const selected = active ? districts.get(active) : undefined;
   const selectedResult = selected ? byId.get(selected.id) : undefined;
   const priced = data.districts.filter(d => d.price !== null).length;
+  const maxPrice = Math.ceil(Math.max(1, ...data.districts.map(d => d.price ?? 0)) / 10000) * 10000;
+  const shares = ready ? results[0]?.weights : undefined;
+  function toggleDistrict(id: string) {
+    const next = compare.includes(id) ? compare.filter(item => item !== id) : [...compare, id];
+    if (next.length > 4) return;
+    setCompare(next);
+    if (next.length < 2) setShowCompare(false);
+  }
 
   useEffect(() => { if (active) detail.current?.scrollIntoView({ block: "nearest" }); }, [active]);
   useEffect(() => { if (showCompare) comparisonPanel.current?.scrollIntoView({ block: "start" }); }, [showCompare]);
@@ -153,6 +221,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
           method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
           body: JSON.stringify({ weights, max_price: price === "" ? null : Number(price), required })
         });
+        if (result.some(row => row.version !== data.version)) throw new Error(versionError);
         if (!controller.signal.aborted) setResults(result);
       } catch (reason) {
         if (!controller.signal.aborted) {
@@ -164,53 +233,101 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
       }
     }, 140);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [weights, price, required]);
+  }, [weights, price, required, data.version]);
 
   const comparison = compare.map(id => districts.get(id)!);
   return <>
     <header className="top"><div><h1>Районы Москвы</h1><p>Выбор района для поиска жилья</p></div>
-      <a href="#sources">Источники данных</a></header>
-    <main className="dashboard">
-      <aside className="panel settings">
+      <div className="top-actions">
+        <a href="#sources">Источники данных</a>
+        <Profile api={api} />
+      </div>
+    </header>
+    <main className={`dashboard${settingsOpen ? "" : " hide-settings"}${rankingOpen ? "" : " hide-ranking"}`}>
+      <aside className="panel settings" id="settings" hidden={!settingsOpen}>
         <div className="heading"><h2>Настройки</h2><button className="link" onClick={() => {
           setWeights(defaults); setPrice(""); setRequired([]);
         }}>Сбросить</button></div>
         <h3>Важность критериев</h3>
-        {data.groups.map(group => <label className="slider" key={group}>
-          <span>{group}</span><output>{weights[group]}</output>
-          <input type="range" min="0" max="100" value={weights[group]}
+        {Object.entries(data.report.disabled).map(([id, reason]) =>
+          <p key={id} className="hint">Показатель «{data.metrics[id].label}» исключён. {reason}.</p>)}
+        {data.report.disabled_groups.length > 0 &&
+          <p className="hint">Нет доступных показателей в группах «{data.report.disabled_groups.join("», «")}».</p>}
+        {data.groups.map(group => <div className="slider" key={group}>
+          <details><summary>{group}</summary>
+            <p className="hint">{data.report.active[group].map(id => data.metrics[id].label).join(" · ")}</p>
+          </details>
+          <output>{weights[group]} <b>{shares ? share(shares[group]) : "—"}</b></output>
+          <input type="range" min="0" max="100" aria-label={group} value={weights[group]}
             onChange={event => setWeights({ ...weights, [group]: Number(event.target.value) })} />
-        </label>)}
+        </div>)}
+        <p className="hint">Процент показывает долю группы в оценке. Нажмите на название, чтобы увидеть состав.</p>
         <h3>Бюджет</h3>
         <label className="price-label">Максимум за м², ₽
-          <input type="number" min="1" step="1" placeholder="Без ограничения" value={price} onChange={event => setPrice(event.target.value)} />
+          <input type="number" min="1" step="1" placeholder="Без ограничения" value={price} aria-describedby="price-note" onChange={event => setPrice(event.target.value)} />
         </label>
-        <p className="hint">Цены есть для {priced} из {data.districts.length} районов. Медиана объявлений не гарантирует, что в районе есть квартира по вашему бюджету.</p>
+        <input className="budget-slider" type="range" min="0" max={maxPrice} step="1"
+          aria-label="Лимит цены за м²" aria-valuetext={price ? `${display(Number(price))} ₽/м²` : "Без ограничения"}
+          value={Math.min(maxPrice, Math.max(0, Number(price) || 0))}
+          onChange={event => setPrice(event.target.value === "0" ? "" : event.target.value)} />
+        <p className="hint" id="price-note">Медиана цен в объявлениях на 12.10.2026 известна для {priced} из {data.districts.length} районов.
+          {price === "" ? " Без лимита цена не влияет на отбор." : " С лимитом районы без цены не попадают в рейтинг."}</p>
+        <p className="hint">Лимит не меняет баллы. Медиана не гарантирует, что найдётся квартира в пределах бюджета.</p>
+        {data.requirements.length > 0 ? <>
         <h3>Обязательные требования</h3>
         {data.requirements.map(label => <label className="check" key={label}>
           <input type="checkbox" checked={required.includes(label)} onChange={event => setRequired(event.target.checked
             ? [...required, label] : required.filter(requirement => requirement !== label))} />{label}
         </label>)}
         <p className="hint">Район должен соответствовать всем отмеченным требованиям.</p>
+        </> : <>
+          <h3>Инфраструктура</h3>
+          <p className="hint">Веса учитывают плотность объектов на км². По ней нельзя узнать, есть ли рядом с домом метро или парк.</p>
+          <p className="hint">В этом наборе нет подтверждённых данных о наличии объектов по районам, поэтому отбор по ним недоступен.</p>
+        </>}
       </aside>
       <section className="panel map-panel">
-        <div className="heading"><h2>Карта районов</h2><span className="meta">Границы OSM · 2021</span></div>
+        <div className="heading">
+          <button className="link" aria-controls="settings" aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen(!settingsOpen)}>{settingsOpen ? "‹ " : "› "}Настройки</button>
+          <h2>Карта районов</h2>
+          <button className="link" aria-controls="ranking" aria-expanded={rankingOpen}
+            onClick={() => setRankingOpen(!rankingOpen)}>Рейтинг{rankingOpen ? " ›" : " ‹"}</button>
+        </div>
         <DistrictMap geometry={geometry} districts={districts} results={byId} selected={active} onSelect={setActive} />
         <div className="legend" aria-label="Легенда карты">
           <span className="scale"><span>0</span>{colors.map(fill => <i key={fill} style={{ background: fill }} />)}<span>100</span></span>
           <span><i style={{ background: excludedColor }} /> Не подходит</span>
-          <span><i style={{ background: missingColor }} /> Нет данных</span>
+          <span><i className="hatched" /> Нет данных</span>
+          <span className="meta">Границы OSM · 2021</span>
         </div>
       </section>
-      <aside className="panel ranking">
-        <div className="heading"><h2>Рейтинг</h2><output aria-live="polite">{eligible.length} / {data.districts.length}</output></div>
+      <aside className="panel ranking" id="ranking" hidden={!rankingOpen}>
+        <div className="heading"><h2>Рейтинг</h2><output aria-live="polite">{ready && `Подходят ${eligible.length} из ${data.districts.length}`}</output></div>
+        {ready && (price !== "" || required.length > 0 || missing.length > 0) && <div className="coverage" role="status">
+          <span><i style={{ background: excludedColor }} />{budgetOnly ? "Выше лимита" : "Не подходят"} <b>{excluded}</b></span>
+          <span><i className="hatched" />{missingPrices ? "Цена неизвестна" : "Недостаточно данных"} <b>{missing.length}</b></span>
+        </div>}
         {loading && <p className="hint" role="status">Пересчёт…</p>}
         {!loading && error && <p className="error" role="alert">{error}</p>}
         {!loading && !error && !eligible.length && <p className="hint">Подходящих районов нет. Измените ограничения или сбросьте настройки.</p>}
         <ol className="results">
-          {eligible.map(({ id, score }, index) => <li key={id}><button className={id === active ? "chosen" : ""} onClick={() => setActive(id)}>
-            <span className="place">{index + 1}</span><span>{districts.get(id)?.name}</span><strong>{display(score)}</strong>
-          </button></li>)}
+          {eligible.map(row => {
+            const district = districts.get(row.id)!;
+            const high = extremes(row)?.high;
+            const added = compare.includes(row.id);
+            return <li key={row.id}>
+              <button className={row.id === active ? "chosen" : ""} onClick={() => setActive(row.id)}>
+                <span className="place">{row.rank}</span><span>{district.name}</span><strong>{display(row.score)}</strong>
+                <small>{district.price == null ? "Цена неизвестна" : `${display(district.price)} ₽/м²`}
+                  {high && <span>Выше всего · {high}</span>}</small>
+              </button>
+              <button className="quick" aria-label={`${added ? "Убрать из сравнения" : "Сравнить"} · ${district.name}`}
+                title={added ? "Убрать из сравнения" : "Добавить к сравнению"}
+                disabled={!added && compare.length >= 4} aria-pressed={added}
+                onClick={() => toggleDistrict(row.id)}>{added ? "✓" : "+"}</button>
+            </li>;
+          })}
         </ol>
         <button className="primary" disabled={compare.length < 2} onClick={() => setShowCompare(value => !value)}>
           {showCompare ? "Свернуть сравнение" : `Сравнить районы (${compare.length})`}
@@ -219,18 +336,16 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
       {selected && <section className="panel detail" ref={detail}>
         <div className="heading"><h2>{selected.name}</h2><button className="link" onClick={() => setActive(null)}>Закрыть</button></div>
         <p>{resultLabel(selectedResult)}</p>
-        <p>Медиана цены предложения за м² · {selected.price == null ? "нет данных" : `${display(selected.price)} ₽ · ${selected.listing_count} объявлений · 12.10.2026`}</p>
+        {(selected.price != null || price === "" || !selectedResult) &&
+          <p>Медиана цены предложения за м² · {selected.price == null ? "нет данных" : `${display(selected.price)} ₽ · ${selected.listing_count} объявлений · 12.10.2026`}</p>}
         {selected.id === "хорошевомневники" && <p className="hint">В выборку по району попали новые дорогие корпуса, это могло повысить медиану.</p>}
-        <button className="primary" disabled={compare.length === 4 && !compare.includes(selected.id)} onClick={() => {
-          const next = compare.includes(selected.id) ? compare.filter(id => id !== selected.id) : [...compare, selected.id];
-          setCompare(next);
-          if (next.length < 2) setShowCompare(false);
-        }}>{compare.includes(selected.id) ? "Убрать из сравнения" : "Добавить к сравнению"}</button>
+        <button className="primary" disabled={compare.length === 4 && !compare.includes(selected.id)}
+          onClick={() => toggleDistrict(selected.id)}>{compare.includes(selected.id) ? "Убрать из сравнения" : "Добавить к сравнению"}</button>
         {compare.length === 4 && !compare.includes(selected.id) && <p className="hint">В сравнении уже четыре района.</p>}
         {selectedResult?.score != null && <div className="score-breakdown">
           <h3>Вклад критериев в оценку</h3>
           <dl>
-            {data.groups.map(group => <div key={group}><dt>{group}</dt>
+            {data.groups.map(group => <div key={group}><dt>{group} · {share(selectedResult.weights[group])}</dt>
               <dd>{display(selectedResult.contributions[group])}</dd>
             </div>)}
             <div className="score-total"><dt>Итого</dt><dd>{display(selectedResult.score)} из 100</dd></div>
@@ -240,12 +355,12 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
       </section>}
       {showCompare && <section className="panel detail" ref={comparisonPanel}>
         <div className="heading"><h2>Сравнение районов</h2><button className="link" onClick={() => setShowCompare(false)}>Закрыть</button></div>
-        <ul className="comparison">{comparison.map(district => <li key={district.id}>
-          <strong>{district.name}</strong> · {resultLabel(byId.get(district.id))} · {district.price === null ? "цена неизвестна" : `${display(district.price)} ₽/м²`}
-        </li>)}</ul>
+        {ready ? <Comparison data={data} districts={comparison} results={byId} remove={toggleDistrict} />
+          : <p role="status">{error || "Пересчёт…"}</p>}
         <Charts districts={comparison} metrics={data.metrics} />
       </section>}
       <section className="panel detail sources" id="sources"><h2>Источники данных</h2>
+        <p className="hint" title={data.version}>Версия данных · {data.version.slice(0, 12)}</p>
         <p>Плотность объектов · <a href="https://www.real-stats.ru/data/">РеалСтат</a>, данные <a href="https://www.openstreetmap.org/copyright">OpenStreetMap (ODbL)</a> от 28.06.2026. Плотность измеряется в объектах на км².</p>
         <p>Границы · OpenStreetMap, <a href="https://github.com/timurkanaz/Russia_geojson_OSM">слой 2021 года</a>. Например, границы Внукова и Южного Бутова менялись в 2024 году. Плотности взяты из таблиц источника, площадь по этой карте для них не пересчитывается.</p>
         <p>Цены предложения · <a href="https://xn--e1aaogredfgg9i.xn--p1ai/issledovaniya/obyavleniya-i-sdelki-moskva-2026">МетрЭксперт</a>, 12.10.2026. Снимок объявлений о 1–3-комнатных квартирах на вторичном рынке. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
@@ -258,8 +373,11 @@ function App() {
   const [snapshot, setSnapshot] = useState<[Data, FeatureCollection] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    Promise.all([api<Data>("/api/data"), api<FeatureCollection>("/api/geometry")])
-      .then(setSnapshot).catch(reason => setError(reason.message));
+    Promise.all([api<Data>("/api/data"), api<FeatureCollection & { version: string }>("/api/geometry")])
+      .then(([data, geometry]) => {
+        if (geometry.version !== data.version) throw new Error(versionError);
+        setSnapshot([data, geometry]);
+      }).catch(reason => setError(reason.message));
   }, []);
   if (error) return <p className="boot error" role="alert">{error}</p>;
   return snapshot ? <Dashboard data={snapshot[0]} geometry={snapshot[1]} /> : <p className="boot">Загрузка районов…</p>;
