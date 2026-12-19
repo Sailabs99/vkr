@@ -8,10 +8,15 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .data import GROUPS, MAP_FILE, PRICE_FILE, RAW, REGISTRY, REQUIREMENTS, load_data
+from .data import AREA_FILE, GROUPS, MAP_FILE, PRICE_FILE, RAW, REGISTRY, REQUIREMENTS, load_data
 from .ranking import prepare_model
 
 SOURCES = {
+    "areas": {"origin": "GIS-Lab / OpenStreetMap", "period": "2014-06-13",
+              "url": "https://wiki.gis-lab.info/w/Геоданные_по_АТД_Москвы",
+              "updated": None, "received": None, "unit": "название округа",
+              "terms": "Указать GIS-Lab и OpenStreetMap (ODbL)",
+              "usage": "Только историческое соответствие NAME и NAME_AO"},
     "densities": {"origin": "РеалСтат / OpenStreetMap", "url": "https://www.real-stats.ru/data/",
                   "terms": "Указать РеалСтат и OSM (ODbL). Условия публикации производной БД требуют сверки.",
                   "received": None},
@@ -35,11 +40,11 @@ def encode(value) -> str:
 
 
 def manifest(raw: Path, registry: Path) -> dict:
-    files = ["realstat/catalog.json", PRICE_FILE, MAP_FILE]
+    files = ["realstat/catalog.json", PRICE_FILE, MAP_FILE, AREA_FILE]
     files.extend(f"realstat/{key}.csv" for group in GROUPS.values() for key in group)
     paths = {name: raw / name for name in files}
     paths["districts.csv"] = registry
-    return {"schema": 1, "formula": "wsm-2", "groups": GROUPS, "sources": SOURCES,
+    return {"schema": 2, "formula": "wsm-2", "groups": GROUPS, "sources": SOURCES,
             "requirements": list(REQUIREMENTS),
             "sha256": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}}
 
@@ -56,6 +61,7 @@ def import_snapshot(path: Path, raw: Path = RAW, registry: Path = REGISTRY) -> d
     coverage = {key: sum(d["metrics"][key] is not None for d in districts) for key in metrics}
     report = {
         "version": version, "districts": len(districts), "polygons": len(geometry["features"]),
+        "areas": len({d["area"] for d in districts}),
         "skipped": geometry["skipped"], "prices": sum(d["price"] is not None for d in districts),
         "coverage": coverage, "active": model.active, "disabled": model.disabled,
         "disabled_groups": [group for group in GROUPS if group not in model.active],

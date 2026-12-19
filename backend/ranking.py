@@ -1,5 +1,14 @@
 import math
+from statistics import fmean
 from dataclasses import dataclass
+
+
+def metric_means(districts, metrics):
+    means = {}
+    for metric in metrics:
+        known = [d["metrics"][metric] for d in districts if d["metrics"][metric] is not None]
+        means[metric] = fmean(known) if known else None
+    return means
 
 
 def normalize(values, maximize=True):

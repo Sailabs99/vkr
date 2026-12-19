@@ -4,10 +4,12 @@ import L from "leaflet";
 import type { FeatureCollection } from "geojson";
 import { Profile } from "./profile";
 import { Comparison, display, extremes, share } from "./comparison";
+import { Catalog, Link, districtPath, navigate, searchKey, slugFromPath } from "./catalog";
+import { DistrictPage } from "./district";
 import "leaflet/dist/leaflet.css";
 import "./style.css";
 
-export type District = { id: string; name: string; metrics: Record<string, number | null>; price: number | null; listing_count: number | null };
+export type District = { id: string; name: string; area: string; slug: string; metrics: Record<string, number | null>; price: number | null; listing_count: number | null };
 export type Result = {
   weights: Record<string, number>;
   group_scores: Record<string, number | null>;
@@ -21,6 +23,7 @@ export type Result = {
 };
 type Metric = { label: string; updated: string; source: string; direction: "min" | "max" };
 export type Data = {
+  means: Record<string, number | null>;
   version: string;
   report: { active: Record<string, string[]>; disabled: Record<string, string>; disabled_groups: string[] };
   districts: District[]; groups: string[]; requirements: string[]; metrics: Record<string, Metric>;
@@ -50,8 +53,6 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
   }
   return response.json();
 }
-
-const searchKey = (name: string) => name.toLowerCase().replaceAll("ё", "е").replace(/[^а-яa-z0-9]/g, "");
 
 function DistrictMap({ geometry, districts, results, selected, onSelect }: {
   geometry: FeatureCollection; districts: Map<string, District>; results: Map<string, Result>;
@@ -178,6 +179,23 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
   const [showCompare, setShowCompare] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(true);
   const [rankingOpen, setRankingOpen] = useState(true);
+  const [path, setPath] = useState(location.pathname);
+  const onMap = path === "/";
+  const inCatalog = path === "/districts";
+  const slug = slugFromPath(path);
+  const pageDistrict = data.districts.find(d => d.slug === slug);
+  useEffect(() => {
+    function syncPath() {
+      setPath(location.pathname);
+      window.scrollTo(0, 0);
+    }
+    window.addEventListener("popstate", syncPath);
+    return () => window.removeEventListener("popstate", syncPath);
+  }, []);
+  useEffect(() => {
+    document.title = pageDistrict ? `${pageDistrict.name} · Районы Москвы`
+      : inCatalog ? "Каталог районов Москвы" : "Районы Москвы";
+  }, [pageDistrict, inCatalog]);
   const [results, setResults] = useState<Result[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -236,15 +254,37 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
   }, [weights, price, required, data.version]);
 
   const comparison = compare.map(id => districts.get(id)!);
+  const selection = { compare, toggle: toggleDistrict, locate: (id: string) => {
+    setActive(id);
+    navigate("/");
+  }};
+  const pending = loading ? "Пересчёт…" : error;
+  function openComparison() {
+    if (compare.length < 2) {
+      navigate("/districts");
+      return;
+    }
+    navigate("/");
+    setShowCompare(true);
+    requestAnimationFrame(() => comparisonPanel.current?.scrollIntoView({ block: "start" }));
+  }
   return <>
     <header className="top"><div><h1>Районы Москвы</h1><p>Выбор района для поиска жилья</p></div>
+      <nav className="navigation" aria-label="Разделы">
+        <Link path="/" current={onMap}>Карта</Link>
+        <Link path="/districts" current={!onMap}>Районы</Link>
+        <button onClick={openComparison}>Сравнение ({compare.length})</button>
+      </nav>
       <div className="top-actions">
         <a href="#sources">Источники данных</a>
         <Profile api={api} />
       </div>
     </header>
-    <main className={`dashboard${settingsOpen ? "" : " hide-settings"}${rankingOpen ? "" : " hide-ranking"}`}>
-      <aside className="panel settings" id="settings" hidden={!settingsOpen}>
+    <Catalog visible={inCatalog} data={data} results={byId} selection={selection} pending={pending} limit={price} />
+    {!inCatalog && <main className={onMap
+      ? `dashboard${settingsOpen ? "" : " hide-settings"}${rankingOpen ? "" : " hide-ranking"}`
+      : "dashboard district-layout"}>
+      <aside className="panel settings" id="settings" hidden={onMap && !settingsOpen}>
         <div className="heading"><h2>Настройки</h2><button className="link" onClick={() => {
           setWeights(defaults); setPrice(""); setRequired([]);
         }}>Сбросить</button></div>
@@ -286,6 +326,11 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
           <p className="hint">В этом наборе нет подтверждённых данных о наличии объектов по районам, поэтому отбор по ним недоступен.</p>
         </>}
       </aside>
+      {!onMap ? (pageDistrict
+        ? <DistrictPage data={data} district={pageDistrict} row={byId.get(pageDistrict.id)}
+            geometry={geometry} selection={selection} pending={pending} />
+        : <section className="panel"><h2>Район не найден</h2><Link path="/districts">Вернуться в каталог</Link></section>)
+      : <>
       <section className="panel map-panel">
         <div className="heading">
           <button className="link" aria-controls="settings" aria-expanded={settingsOpen}
@@ -335,6 +380,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
       </aside>
       {selected && <section className="panel detail" ref={detail}>
         <div className="heading"><h2>{selected.name}</h2><button className="link" onClick={() => setActive(null)}>Закрыть</button></div>
+        <Link path={districtPath(selected)}>Подробнее о районе</Link>
         <p>{resultLabel(selectedResult)}</p>
         {(selected.price != null || price === "" || !selectedResult) &&
           <p>Медиана цены предложения за м² · {selected.price == null ? "нет данных" : `${display(selected.price)} ₽ · ${selected.listing_count} объявлений · 12.10.2026`}</p>}
@@ -359,13 +405,17 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
           : <p role="status">{error || "Пересчёт…"}</p>}
         <Charts districts={comparison} metrics={data.metrics} />
       </section>}
+      </>}
+    </main>}
+    <footer className="source-wrap">
       <section className="panel detail sources" id="sources"><h2>Источники данных</h2>
+        <p>Округа · <a href="https://wiki.gis-lab.info/w/Геоданные_по_АТД_Москвы">GIS-Lab и OpenStreetMap</a>, 13.06.2014. Для каталога использованы только названия округов. Принадлежность на текущую дату не проверялась.</p>
         <p className="hint" title={data.version}>Версия данных · {data.version.slice(0, 12)}</p>
         <p>Плотность объектов · <a href="https://www.real-stats.ru/data/">РеалСтат</a>, данные <a href="https://www.openstreetmap.org/copyright">OpenStreetMap (ODbL)</a> от 28.06.2026. Плотность измеряется в объектах на км².</p>
         <p>Границы · OpenStreetMap, <a href="https://github.com/timurkanaz/Russia_geojson_OSM">слой 2021 года</a>. Например, границы Внукова и Южного Бутова менялись в 2024 году. Плотности взяты из таблиц источника, площадь по этой карте для них не пересчитывается.</p>
         <p>Цены предложения · <a href="https://xn--e1aaogredfgg9i.xn--p1ai/issledovaniya/obyavleniya-i-sdelki-moskva-2026">МетрЭксперт</a>, 12.10.2026. Снимок объявлений о 1–3-комнатных квартирах на вторичном рынке. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
       </section>
-    </main>
+    </footer>
   </>;
 }
 

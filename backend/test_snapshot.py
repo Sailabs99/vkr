@@ -7,8 +7,8 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from .data import GROUPS, RAW, REGISTRY
-from .ranking import evaluate, group_scores
+from .data import GROUPS, RAW, REGISTRY, district_areas
+from .ranking import evaluate, group_scores, metric_means
 from .snapshot import import_snapshot, read_snapshot
 from .study import write_table
 
@@ -33,6 +33,24 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(len({d["slug"] for d in data["districts"]}), 125)
         self.assertEqual(sum(first["coverage"].values()), 1000)
         self.assertEqual(len(first["skipped"]), 2)
+        self.assertEqual(first["areas"], 10)
+        by_slug = {d["slug"]: d for d in data["districts"]}
+        self.assertEqual(by_slug["арбат"]["area"], "Центральный")
+        self.assertEqual(by_slug["тёплый-стан"]["area"], "Юго-Западный")
+        self.assertEqual(by_slug["крюково"]["area"], "Зеленоградский")
+        self.assertTrue(all(d["area"] for d in data["districts"]))
+
+    def test_area_join_requires_unique_complete_labels(self):
+        props = {"NAME": "Арбат", "TYPE_MO": "Муниципальный округ", "NAME_AO": "Центральный"}
+        feature = {"properties": props}
+        for features in ([], [feature, feature], [{"properties": {**props, "NAME_AO": ""}}],
+                         [{"properties": {**props, "NAME": "Беговой"}}]):
+            with self.subTest(features=features), self.assertRaises(ValueError):
+                district_areas({"features": features}, {"арбат"})
+
+    def test_means_include_zero_but_skip_unknowns(self):
+        rows = [{"metrics": {"x": x, "y": None}} for x in (0, 8, None)]
+        self.assertEqual(metric_means(rows, ["x", "y"]), {"x": 4, "y": None})
 
     def test_changed_source_and_invalid_import_preserve_original(self):
         original = import_snapshot(self.db)

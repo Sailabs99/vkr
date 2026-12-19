@@ -5,13 +5,13 @@ from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .auth import AccountStore, router as auth_router
 from .data import GROUPS, REQUIREMENT_ALIASES, REQUIREMENTS
-from .ranking import evaluate, prepare_model
+from .ranking import evaluate, metric_means, prepare_model
 from .snapshot import database_path, import_snapshot, read_snapshot
 
 
@@ -27,7 +27,9 @@ async def lifespan(app):
     report = import_snapshot(path)
     snapshot, app.state.geometry = read_snapshot(path, report["version"])
     app.state.model = prepare_model(snapshot["districts"], GROUPS)
-    app.state.data = {**snapshot, "groups": list(app.state.model.active), "requirements": list(REQUIREMENTS)}
+    app.state.data = {**snapshot, "groups": list(app.state.model.active), "requirements": list(REQUIREMENTS),
+                      "means": metric_means(snapshot["districts"], snapshot["metrics"])}
+    app.state.by_slug = {d["slug"]: d for d in snapshot["districts"]}
     default_db = Path(__file__).resolve().parents[1] / "data" / "accounts.sqlite3"
     app.state.accounts = AccountStore(Path(os.environ.get("VKR_ACCOUNTS_DB") or default_db))
     yield
@@ -59,10 +61,10 @@ def geometry(request: Request):
 @app.get("/api/districts/{slug}")
 def district(slug: str, request: Request):
     snapshot = request.app.state.data
-    for row in snapshot["districts"]:
-        if row["slug"] == slug:
-            return {**row, "version": snapshot["version"]}
-    raise HTTPException(404, "Район не найден.")
+    row = request.app.state.by_slug.get(slug)
+    if row is None:
+        raise HTTPException(404, "Район не найден.")
+    return {**row, "version": snapshot["version"], "means": snapshot["means"]}
 
 
 @app.post("/api/ranking")
@@ -88,4 +90,10 @@ def ranking(settings: Settings, request: Request):
 
 frontend = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 if frontend.is_dir():
+    @app.get("/districts", include_in_schema=False)
+    @app.get("/districts/{slug}", include_in_schema=False)
+    def district_page(request: Request, slug: str | None = None):
+        status = 404 if slug is not None and slug not in request.app.state.by_slug else 200
+        return FileResponse(frontend / "index.html", status_code=status)
+
     app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")

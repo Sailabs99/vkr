@@ -11,6 +11,7 @@ RAW = Path(__file__).resolve().parents[1] / "data" / "raw"
 REGISTRY = RAW.parent / "districts.csv"
 PRICE_FILE = "metrexpert/obyavleniya-i-sdelki-moskva-2026.csv"
 MAP_FILE = "boundaries/osm-timurkanaz.geojson"
+AREA_FILE = "boundaries/gis-lab-2014.geojson"
 OUTSIDE_SAMPLE = {"Новомосковский административный округ", "Троицкий административный округ"}
 GROUPS = {
     "Транспорт": {"transit-count": "Станции метро, ж/д и крупные транспортные узлы"},
@@ -52,6 +53,23 @@ def csv_rows(path):
         return rows
 
 
+def district_areas(source: dict, expected: set[str]) -> dict[str, str]:
+    """Используем только подписи округов GIS-Lab, без исторической геометрии."""
+    areas = {}
+    for feature in source["features"]:
+        props = feature["properties"]
+        if props["TYPE_MO"] != "Муниципальный округ":
+            continue
+        key = district_key(props["NAME"])
+        area = props["NAME_AO"]
+        if key not in expected or key in areas or not isinstance(area, str) or not area.strip():
+            raise ValueError(f"Ошибка сопоставления округа: {key}")
+        areas[key] = area.strip()
+    if set(areas) != expected:
+        raise ValueError(f"Не найден округ для районов: {sorted(expected - set(areas))}")
+    return areas
+
+
 def load_data(raw=RAW, registry=REGISTRY):
     labels = {key: title for group in GROUPS.values() for key, title in group.items()}
     catalog = json.loads((raw / "realstat" / "catalog.json").read_bytes())
@@ -79,6 +97,9 @@ def load_data(raw=RAW, registry=REGISTRY):
         slugs.add(slug)
         districts[key] = {"id": key, "district_id": uid, "slug": slug, "name": row["name"],
                           "metrics": {}, "price": None, "listing_count": None}
+    areas = district_areas(json.loads((raw / AREA_FILE).read_bytes()), set(districts))
+    for key, district in districts.items():
+        district["area"] = areas[key]
     for metric in labels:
         expected = set(districts)
         seen = set()
