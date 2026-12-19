@@ -18,7 +18,7 @@ class AccountStoreTests(unittest.TestCase):
 
     def test_registration_login_session_and_logout(self):
         user, token = self.store.register("Тестовый", self.password, None)
-        self.assertEqual(user, {"username": "Тестовый"})
+        self.assertEqual(user["username"], "Тестовый")
         self.assertEqual(AccountStore(self.path).current_user(token), user)
         self.assertIsNone(self.store.current_user("unknown"))
 

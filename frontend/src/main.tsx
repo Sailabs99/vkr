@@ -6,10 +6,13 @@ import { Profile } from "./profile";
 import { Comparison, display, extremes, share } from "./comparison";
 import { Catalog, Link, districtPath, navigate, searchKey, slugFromPath } from "./catalog";
 import { DistrictPage } from "./district";
+import { AccountProvider, Favorite, useAccount, type Scenario, type Settings } from "./account";
+import { SaveForm, Saved } from "./saved";
+import { Assistant } from "./assistant";
 import "leaflet/dist/leaflet.css";
 import "./style.css";
 
-export type District = { id: string; name: string; area: string; slug: string; metrics: Record<string, number | null>; price: number | null; listing_count: number | null };
+export type District = { id: string; district_id: string; name: string; area: string; slug: string; metrics: Record<string, number | null>; price: number | null; listing_count: number | null };
 export type Result = {
   weights: Record<string, number>;
   group_scores: Record<string, number | null>;
@@ -182,6 +185,43 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
   const [path, setPath] = useState(location.pathname);
   const onMap = path === "/";
   const inCatalog = path === "/districts";
+  const inSaved = path === "/saved";
+  const inChat = path === "/assistant";
+  const {user, notice, setNotice} = useAccount();
+  const [chatOpen, setChatOpen] = useState(false);
+  const previousAccount = useRef(user?.id);
+  useEffect(() => {
+    if (previousAccount.current && previousAccount.current !== user?.id) {
+      setCompare([]); setShowCompare(false); setActive(null);
+      setWeights(defaults); setRequired([]); setPrice("");
+    }
+    previousAccount.current = user?.id;
+  }, [user?.id, defaults]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice, setNotice]);
+  const settings = { weights, max_price: price === "" ? null : Number(price), required };
+  const comparisonIds = compare.map(id => districts.get(id)!.district_id);
+  function applySettings(next: Settings) {
+    setWeights(Object.fromEntries(data.groups.map(group => [group, next.weights[group]])));
+    setPrice(next.max_price === null ? "" : String(next.max_price));
+    setRequired(next.required);
+    setSettingsOpen(true);
+    setRankingOpen(true);
+    setChatOpen(false);
+    navigate("/");
+  }
+  function restore(item: Scenario) {
+    applySettings(item.settings);
+    setNotice(`«${item.name}» · Пересчёт по текущему снимку ${data.version.slice(0,12)}.`);
+    if (item.districts.length) {
+      setCompare(item.districts.map(id => data.districts.find(d => d.district_id === id)!.id));
+      setShowCompare(true);
+      requestAnimationFrame(() => comparisonPanel.current?.scrollIntoView({block: "start"}));
+    } else setShowCompare(false);
+  }
   const slug = slugFromPath(path);
   const pageDistrict = data.districts.find(d => d.slug === slug);
   useEffect(() => {
@@ -193,9 +233,9 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
     return () => window.removeEventListener("popstate", syncPath);
   }, []);
   useEffect(() => {
-    document.title = pageDistrict ? `${pageDistrict.name} · Районы Москвы`
+    document.title = inSaved ? "Избранное и сценарии" : inChat ? "Помощник · Районы Москвы" : pageDistrict ? `${pageDistrict.name} · Районы Москвы`
       : inCatalog ? "Каталог районов Москвы" : "Районы Москвы";
-  }, [pageDistrict, inCatalog]);
+  }, [pageDistrict, inCatalog, inSaved, inChat]);
   const [results, setResults] = useState<Result[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -272,22 +312,30 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
     <header className="top"><div><h1>Районы Москвы</h1><p>Выбор района для поиска жилья</p></div>
       <nav className="navigation" aria-label="Разделы">
         <Link path="/" current={onMap}>Карта</Link>
-        <Link path="/districts" current={!onMap}>Районы</Link>
+        <Link path="/districts" current={inCatalog || !!pageDistrict}>Районы</Link>
         <button onClick={openComparison}>Сравнение ({compare.length})</button>
+        <Link path="/assistant" current={inChat}>Помощник</Link>
+        <Link path="/saved" current={inSaved}>Избранное</Link>
       </nav>
       <div className="top-actions">
         <a href="#sources">Источники данных</a>
-        <Profile api={api} />
+        <Profile />
       </div>
     </header>
+    {notice && <div className="notice" role="status">{notice}<button className="link" onClick={() => setNotice("")}>Закрыть</button></div>}
+    <Assistant key={user?.id ?? 0} page={inChat} panel={onMap && chatOpen} close={() => setChatOpen(false)}
+      settings={settings} apply={next => {applySettings(next); setNotice("Настройки помощника применены.");}} />
+    {inSaved && <Saved data={data} current={{ settings, districts: comparisonIds }} ready={ready}
+       selection={selection} results={byId} restore={restore} />}
     <Catalog visible={inCatalog} data={data} results={byId} selection={selection} pending={pending} limit={price} />
-    {!inCatalog && <main className={onMap
+    {!inCatalog && !inSaved && !inChat && <main className={onMap
       ? `dashboard${settingsOpen ? "" : " hide-settings"}${rankingOpen ? "" : " hide-ranking"}`
       : "dashboard district-layout"}>
       <aside className="panel settings" id="settings" hidden={onMap && !settingsOpen}>
         <div className="heading"><h2>Настройки</h2><button className="link" onClick={() => {
           setWeights(defaults); setPrice(""); setRequired([]);
         }}>Сбросить</button></div>
+        <SaveForm key={user?.id} settings={settings} districts={[]} disabled={!ready} />
         <h3>Важность критериев</h3>
         {Object.entries(data.report.disabled).map(([id, reason]) =>
           <p key={id} className="hint">Показатель «{data.metrics[id].label}» исключён. {reason}.</p>)}
@@ -341,6 +389,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
         </div>
         <DistrictMap geometry={geometry} districts={districts} results={byId} selected={active} onSelect={setActive} />
         <div className="legend" aria-label="Легенда карты">
+          <button className="link" aria-expanded={chatOpen} onClick={() => setChatOpen(!chatOpen)}>Чат с помощником</button>
           <span className="scale"><span>0</span>{colors.map(fill => <i key={fill} style={{ background: fill }} />)}<span>100</span></span>
           <span><i style={{ background: excludedColor }} /> Не подходит</span>
           <span><i className="hatched" /> Нет данных</span>
@@ -381,6 +430,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
       {selected && <section className="panel detail" ref={detail}>
         <div className="heading"><h2>{selected.name}</h2><button className="link" onClick={() => setActive(null)}>Закрыть</button></div>
         <Link path={districtPath(selected)}>Подробнее о районе</Link>
+        <Favorite id={selected.district_id} name={selected.name} />
         <p>{resultLabel(selectedResult)}</p>
         {(selected.price != null || price === "" || !selectedResult) &&
           <p>Медиана цены предложения за м² · {selected.price == null ? "нет данных" : `${display(selected.price)} ₽ · ${selected.listing_count} объявлений · 12.10.2026`}</p>}
@@ -401,6 +451,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
       </section>}
       {showCompare && <section className="panel detail" ref={comparisonPanel}>
         <div className="heading"><h2>Сравнение районов</h2><button className="link" onClick={() => setShowCompare(false)}>Закрыть</button></div>
+        <SaveForm key={user?.id} settings={settings} districts={comparisonIds} disabled={!ready} />
         {ready ? <Comparison data={data} districts={comparison} results={byId} remove={toggleDistrict} />
           : <p role="status">{error || "Пересчёт…"}</p>}
         <Charts districts={comparison} metrics={data.metrics} />
@@ -433,4 +484,4 @@ function App() {
   return snapshot ? <Dashboard data={snapshot[0]} geometry={snapshot[1]} /> : <p className="boot">Загрузка районов…</p>;
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(<AccountProvider><App /></AccountProvider>);

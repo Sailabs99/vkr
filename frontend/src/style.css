@@ -20,6 +20,7 @@ button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .52; }
 :focus-visible { outline: 2px solid #12684f; outline-offset: 3px; }
 .top {
+  flex-wrap: wrap;
   display: flex; justify-content: space-between; align-items: center; gap: 20px;
   padding: 21px clamp(14px, 3vw, 42px); background: #133b31; color: #f4fbf7;
 }
@@ -52,6 +53,51 @@ button:disabled { cursor: default; opacity: .52; }
 .profile-account dl { margin: 0 0 14px; }
 .profile-account dt { color: var(--muted); font-size: 12px; }
 .profile-account dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.notice { display: flex; justify-content: center; align-items: center; gap: 12px; font-size: 14px; padding: 6px 15px; background: #d7eddf; }
+.favorite { background: transparent; color: var(--accent); border: none; font-size: 23px; line-height: 1.15; vertical-align: middle; padding: 2px 6px; }
+.favorite:hover { background: #edf5f0; border-radius: 6px; }
+.actions-row, .examples, .chat-input, .save-form form { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+.save-form { margin: 8px 0; font-size: 13px; }
+.save-form summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.save-form form { margin-top: 8px; align-items: flex-end; }
+.save-form label, .saved-item label:not(.check), .proposal label { display: grid; gap: 5px; font-size: 13px; min-width: 0; }
+.save-form input, .saved-item input:not([type=checkbox]), .chat-input input, .proposal input[type=number] {
+  width: 100%; min-width: 0; padding: 8px; border: 1px solid #b9c9c1; background: #fbfdfb; border-radius: 6px; font-size: 14px;
+}
+.saved .panel > p { margin: 8px 0; }
+.saved-item { overflow-wrap: anywhere; font-size: 14px; }
+.saved-item small, .chat-history small { color: var(--muted); }
+.saved-item h3 { font-size: 18px; margin: 10px 0; }
+.saved-item .actions-row, .proposal .actions-row { margin-top: 14px; }
+.chat-page { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 14px; align-items: start; max-width: 1060px; margin: 18px auto; padding: 0 14px; }
+.chat-page .chat-main { padding: clamp(14px, 2vw, 26px); }
+.chat-popup { position: fixed; z-index: 1600; bottom: 14px; right: 14px; width: min(415px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px); overflow: auto; box-shadow: 0 14px 42px #142a2440; }
+.chat-main { font-size: 14px; overflow-wrap: anywhere; }
+.chat-main .heading { flex-wrap: wrap; }
+.demo { margin-top: 12px; background: #eaf5ee; color: var(--accent); padding: 8px 10px; font-size: 13px; border-radius: 7px; }
+.examples { margin: 18px 0; }
+.examples button { font-size: 13px; text-align: left; padding: 7px 10px; border-radius: 12px; border: 1px solid var(--border); background: white; color: var(--accent); }
+.examples button:hover, .current-dialog { background: #eaf5ee; }
+.messages { max-height: 40vh; overflow-y: auto; }
+.chat-popup .messages { max-height: 24vh; }
+.messages p { background: #f0f5f2; border-radius: 8px; padding: 9px 13px; width: fit-content; max-width: 90%; margin: 12px 0; }
+.messages .question { margin-left: auto; background: #17684f; color: white; }
+.chat-input { margin: 12px 0; }
+.chat-input input { flex: 1 1 170px; }
+.proposal { border-top: 1px solid var(--border); padding-top: 12px; margin: 12px 0; }
+.proposal h3 { margin-top: 0; }
+.proposal label { margin-top: 9px; }
+.proposal input { margin: 0; accent-color: var(--accent); }
+.chat-history > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 10px; border-radius: 6px; }
+.chat-history .link { overflow-wrap: anywhere; text-align: left; padding: 7px; }
+.chat-history small { display: block; margin-top: 3px; }
+@media (max-width: 1210px) {
+  .top .navigation { order: 3; width: 100%; }
+}
+@media (max-width: 670px) {
+  .chat-page { grid-template-columns: minmax(0, 1fr); }
+}
 .dashboard {
   display: grid; grid-template-columns: minmax(218px, 255px) minmax(310px, 1fr) minmax(235px, 285px);
   gap: 14px; max-width: 1800px; margin: auto; padding: 16px clamp(12px, 2vw, 28px) 28px;

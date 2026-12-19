@@ -8,8 +8,10 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Annotated
 
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 router = APIRouter(prefix="/api/auth", tags=["Аккаунт"])
 COOKIE = "vkr_session"
@@ -18,11 +20,48 @@ ATTEMPT_SECONDS = 60
 ATTEMPT_LIMIT = 10
 USERNAME_PATTERN = re.compile(r"[a-zA-Zа-яА-ЯёЁ0-9._-]{3,32}")
 TOKEN_PATTERN = re.compile(r"[a-zA-Z0-9_-]{43}")
+HASHER = PasswordHasher()
+DUMMY = HASHER.hash(secrets.token_urlsafe(32))
+Password = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
 
 
 class Credentials(BaseModel):
-    username: Annotated[str, Field(strict=True, max_length=64)]
-    password: Annotated[str, Field(strict=True, min_length=1, max_length=128)]
+    username: Annotated[str, Field(strict=True, max_length=254)]
+    password: Password
+
+
+class Registration(Credentials):
+    email: EmailStr
+    confirmation: Password
+
+
+class ProfileEdit(BaseModel):
+    username: str
+    password: Password
+    new_password: Password | None = None
+    confirmation: Password | None = None
+
+
+def check_name(name: str):
+    if not 2 <= len(name) <= 48 or not name.isprintable() or not any(c.isalpha() for c in name):
+        raise HTTPException(422, "Имя должно содержать буквы и от 2 до 48 символов.")
+
+
+def new_hash(password: str):
+    if len(password) < 15:
+        raise HTTPException(422, "Пароль должен содержать не меньше 15 символов.")
+    salt = secrets.token_bytes(16)
+    return salt, HASHER.hash(password, salt=salt).encode()
+
+
+def verify_password(row, password):
+    digest = row["password_hash"] if row else DUMMY.encode()
+    if digest.startswith(b"$argon2id$"):
+        try:
+            return HASHER.verify(digest, password) and row is not None
+        except VerifyMismatchError:
+            return False
+    return secrets.compare_digest(password_digest(password, row["salt"]), digest)
 
 
 def username_parts(username):
@@ -67,7 +106,33 @@ class AccountStore:
                     window_start INTEGER NOT NULL,
                     attempts INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS favorites (
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    district_id TEXT NOT NULL, PRIMARY KEY(user_id, district_id)
+                );
+                CREATE TABLE IF NOT EXISTS scenarios (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL, settings TEXT NOT NULL, districts TEXT NOT NULL,
+                    version TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS dialogs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL, updated INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS turns (
+                    id INTEGER PRIMARY KEY, dialog_id INTEGER NOT NULL REFERENCES dialogs(id) ON DELETE CASCADE,
+                    question TEXT NOT NULL, answer TEXT NOT NULL
+                );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+            if "email" not in columns:
+                db.execute("ALTER TABLE users ADD COLUMN email TEXT")
+            if "created" not in columns:
+                db.execute("ALTER TABLE users ADD COLUMN created INTEGER")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email)")
 
     @contextmanager
     def connect(self):
@@ -87,34 +152,61 @@ class AccountStore:
             """, (client, now, ATTEMPT_LIMIT))
             return db.execute("SELECT changes()").fetchone()[0] == 1
 
-    def register(self, username, password, previous_token):
+    def register(self, username, password, previous_token, email=None):
         name, key = username_parts(username)
-        if not USERNAME_PATTERN.fullmatch(name):
+        if email:
+            check_name(name)
+            email = key = username_parts(email)[1]
+        elif not USERNAME_PATTERN.fullmatch(name):
             raise HTTPException(422, "Логин должен содержать от 3 до 32 букв, цифр или знаков . _ -")
-        if len(password) < 15:
-            raise HTTPException(422, "Пароль должен содержать не меньше 15 символов.")
-        salt = secrets.token_bytes(16)
-        digest = password_digest(password, salt)
+        salt, digest = new_hash(password)
         with self.connect() as db:
             row = db.execute("""
-                INSERT INTO users (username, username_key, salt, password_hash) VALUES (?, ?, ?, ?)
-                ON CONFLICT(username_key) DO NOTHING
-            """, (name, key, salt, digest))
+                INSERT INTO users (username, username_key, salt, password_hash, email, created)
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+            """, (name, key, salt, digest, email, int(time.time())))
             if not row.rowcount:
-                raise HTTPException(409, "Этот логин уже занят.")
-            return {"username": name}, self.create_session(db, row.lastrowid, previous_token)
+                raise HTTPException(409, "Этот email или логин уже занят.")
+            return self.profile(db, row.lastrowid), self.create_session(db, row.lastrowid, previous_token)
+
+    @staticmethod
+    def profile(db, user_id):
+        return dict(db.execute("SELECT id, username, email, created, username_key AS login FROM users WHERE id=?",
+                               (user_id,)).fetchone())
 
     def login(self, username, password, previous_token):
         _, key = username_parts(username)
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT id, username, salt, password_hash FROM users WHERE username_key = ?", (key,)
             ).fetchone()
-            salt = row["salt"] if row else bytes(16)
-            expected = row["password_hash"] if row else bytes(32)
-            if not secrets.compare_digest(password_digest(password, salt), expected) or row is None:
+            if not verify_password(row, password):
                 raise HTTPException(401, "Неверный логин или пароль.")
-            return {"username": row["username"]}, self.create_session(db, row["id"], previous_token)
+            if not row["password_hash"].startswith(b"$argon2id$"):
+                db.execute("UPDATE users SET salt=?, password_hash=? WHERE id=?", (*new_hash(password), row["id"]))
+            return self.profile(db, row["id"]), self.create_session(db, row["id"], previous_token)
+
+    def edit(self, token, edit: ProfileEdit):
+        name = username_parts(edit.username)[0]
+        check_name(name)
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT users.* FROM users JOIN sessions ON sessions.user_id=users.id
+                WHERE token_hash=? AND expires_at>?""", (session_digest(token), int(time.time()))).fetchone()
+            if not row:
+                raise HTTPException(401, "Войдите в аккаунт.")
+            if not verify_password(row, edit.password):
+                raise HTTPException(403, "Неверный текущий пароль.")
+            if edit.new_password is not None:
+                if edit.new_password != edit.confirmation:
+                    raise HTTPException(422, "Пароли не совпадают.")
+                db.execute("UPDATE users SET salt=?, password_hash=? WHERE id=?",
+                           (*new_hash(edit.new_password), row["id"]))
+                db.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
+                token = self.create_session(db, row["id"], None)
+            db.execute("UPDATE users SET username=? WHERE id=?", (name, row["id"]))
+            return self.profile(db, row["id"]), token
 
     def create_session(self, db, user_id, previous_token):
         token = secrets.token_urlsafe(32)
@@ -130,7 +222,8 @@ class AccountStore:
             return None
         with self.connect() as db:
             row = db.execute("""
-                SELECT users.username FROM sessions JOIN users ON sessions.user_id = users.id
+                SELECT users.id, username, email, created, username_key AS login
+                FROM sessions JOIN users ON sessions.user_id = users.id
                 WHERE sessions.token_hash = ? AND sessions.expires_at > ?
             """, (digest, int(time.time()))).fetchone()
         return dict(row) if row else None
@@ -148,6 +241,8 @@ def check_origin(request):
         origin is not None and origin != f"{request.url.scheme}://{request.url.netloc}"
     ):
         raise HTTPException(403, "Этот запрос должен быть отправлен со страницы сайта.")
+    if request.method != "GET" and request.headers.get("x-vkr-request") != "1":
+        raise HTTPException(403, "Обновите страницу и повторите запрос.")
 
 
 def auth_attempt(request):
@@ -174,9 +269,19 @@ def me(request: Request, response: Response):
 
 
 @router.post("/register", status_code=201)
-def register(credentials: Credentials, request: Request, response: Response):
+def register(credentials: Registration, request: Request, response: Response):
     store = auth_attempt(request)
-    user, token = store.register(credentials.username, credentials.password, request.cookies.get(COOKIE))
+    if credentials.password != credentials.confirmation:
+        raise HTTPException(422, "Пароли не совпадают.")
+    user, token = store.register(credentials.username, credentials.password, request.cookies.get(COOKIE),
+                                 credentials.email)
+    return sign_in(response, request, user, token)
+
+
+@router.patch("/profile")
+def edit_profile(edit: ProfileEdit, request: Request, response: Response):
+    store = auth_attempt(request)
+    user, token = store.edit(request.cookies.get(COOKIE), edit)
     return sign_in(response, request, user, token)
 
 

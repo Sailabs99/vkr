@@ -1,24 +1,18 @@
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
-from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
 
 from .auth import AccountStore, router as auth_router
-from .data import GROUPS, REQUIREMENT_ALIASES, REQUIREMENTS
+from .data import GROUPS, REQUIREMENTS
+from .library import router as library_router
+from .settings import Settings
 from .ranking import evaluate, metric_means, prepare_model
 from .snapshot import database_path, import_snapshot, read_snapshot
-
-
-class Settings(BaseModel):
-    weights: dict[str, Annotated[float, Field(strict=True, allow_inf_nan=False)]]
-    max_price: Annotated[int, Field(strict=True, ge=1)] | None = None
-    required: list[str] = Field(default_factory=list)
 
 
 @asynccontextmanager
@@ -37,12 +31,13 @@ async def lifespan(app):
 
 app = FastAPI(title="Районы Москвы", lifespan=lifespan)
 app.include_router(auth_router)
+app.include_router(library_router)
 
 
 @app.exception_handler(RequestValidationError)
 async def invalid_settings(request: Request, _error: RequestValidationError):
     if request.url.path.startswith("/api/auth/"):
-        return JSONResponse(status_code=422, content={"detail": "Проверьте логин и длину пароля."})
+        return JSONResponse(status_code=422, content={"detail": "Проверьте поля формы и формат введённых данных."})
     return JSONResponse(status_code=422, content={
         "detail": "Вес должен быть числом, а лимит цены — целым числом от 1 ₽ за м²."
     })
@@ -71,15 +66,8 @@ def district(slug: str, request: Request):
 def ranking(settings: Settings, request: Request):
     snapshot = request.app.state.data
     model = request.app.state.model
-    required = dict.fromkeys(REQUIREMENT_ALIASES.get(label, label) for label in settings.required)
-    if set(settings.weights) not in (set(GROUPS), set(model.active)):
-        raise HTTPException(422, "Проверьте группы критериев.")
-    if set(required) - set(REQUIREMENTS):
-        raise HTTPException(422, "Для выбранных требований нет подтверждённых данных. Снимите их и повторите расчёт.")
-    try:
-        results = evaluate(snapshot["districts"], model.scores, settings.weights, settings.max_price, required)
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
+    settings = settings.checked(model.active)
+    results = evaluate(snapshot["districts"], model.scores, settings.weights, settings.max_price, settings.required)
     districts = {d["id"]: d for d in snapshot["districts"]}
     for row in results:
         district_data = districts[row["id"]]
@@ -90,6 +78,8 @@ def ranking(settings: Settings, request: Request):
 
 frontend = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 if frontend.is_dir():
+    @app.get("/saved", include_in_schema=False)
+    @app.get("/assistant", include_in_schema=False)
     @app.get("/districts", include_in_schema=False)
     @app.get("/districts/{slug}", include_in_schema=False)
     def district_page(request: Request, slug: str | None = None):

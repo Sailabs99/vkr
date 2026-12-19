@@ -1,6 +1,7 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 import type { Data, District, Result } from "./main";
 import { display, extremes } from "./comparison";
+import { Favorite } from "./account";
 
 export const searchKey = (name: string) => name.toLowerCase().replaceAll("ё", "е").replace(/[^а-яa-z0-9]/g, "");
 export const districtPath = (d: District) => "/districts/" + encodeURIComponent(d.slug);
@@ -33,6 +34,7 @@ export type Selection = { compare: string[]; toggle: (id: string) => void; locat
 export function Actions({ district, selection }: { district: District; selection: Selection }) {
   const added = selection.compare.includes(district.id);
   return <div className="district-actions">
+    <Favorite id={district.district_id} name={district.name} />
     <button className="link" onClick={() => selection.locate(district.id)}>На карте</button>
     <button className="compare-pick" aria-pressed={added} disabled={!added && selection.compare.length >= 4}
       onClick={() => selection.toggle(district.id)}>{added ? "✓ В сравнении" : "+ К сравнению"}</button>

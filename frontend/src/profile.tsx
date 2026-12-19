@@ -1,48 +1,38 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { FormEvent } from "react";
 
-type User = { username: string };
+import { date, useAccount, type User } from "./account";
 type AuthResponse = { user: User | null };
-type Api = <T>(url: string, options?: RequestInit) => Promise<T>;
-
-export function Profile({ api }: { api: Api }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+export function Profile() {
+  const {dialog, user, changeUser, loading, request, refresh, login} = useAccount();
+  const [saved, setSaved] = useState(false);
   const [mode, setMode] = useState<"login" | "register">("login");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    const controller = new AbortController();
-    api<AuthResponse>("/api/auth/me", { signal: controller.signal })
-      .then(result => setUser(result.user))
-      .catch(() => {
-        if (!controller.signal.aborted) setError("Не удалось загрузить профиль.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [api]);
-
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const element = event.currentTarget;
+    const form = new FormData(element);
+    setSaved(false);
     const password = form.get("password");
-    if (mode === "register" && password !== form.get("confirmation")) {
+    const expected = user ? form.get("new_password") : password;
+    if ((user || mode === "register") && expected !== form.get("confirmation")) {
       setError("Пароли не совпадают.");
       return;
     }
     setError("");
     setBusy(true);
     try {
-      const { user: signedIn } = await api<AuthResponse>(`/api/auth/${mode}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: form.get("username"), password })
-      });
-      setUser(signedIn);
+      if (user && !form.get("new_password")) {
+        form.delete("new_password");
+        form.delete("confirmation");
+      }
+      const { user: signedIn } = await request<AuthResponse>(user ? "profile" : mode,
+        user ? "PATCH" : "POST", Object.fromEntries(form.entries()));
+      changeUser(signedIn);
+      if (user) { element.reset(); setSaved(true); }
+      else { dialog.current?.close(); await refresh(signedIn?.id); }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось войти.");
     } finally {
@@ -54,8 +44,8 @@ export function Profile({ api }: { api: Api }) {
     setBusy(true);
     setError("");
     try {
-      await api<AuthResponse>("/api/auth/logout", { method: "POST" });
-      setUser(null);
+      await request("logout", "POST");
+      changeUser(null);
       setMode("login");
       dialog.current?.close();
     } catch (reason) {
@@ -67,18 +57,34 @@ export function Profile({ api }: { api: Api }) {
 
   return <>
     <button type="button" className="profile-trigger" aria-haspopup="dialog" disabled={loading}
-      onClick={() => { setError(""); setMode("login"); dialog.current?.showModal(); }}>
+      onClick={login}>
       {user ? "Профиль" : "Войти"}
     </button>
     <dialog ref={dialog} className="profile-dialog" aria-labelledby="profile-title"
-      onClose={() => dialog.current?.querySelector("form")?.reset()}
+      onClose={() => { dialog.current?.querySelector("form")?.reset(); setError(""); setSaved(false); setMode("login"); }}
       onCancel={event => { if (busy) event.preventDefault(); }}>
       <div className="heading">
         <h2 id="profile-title">{user ? "Профиль" : mode === "login" ? "Вход" : "Регистрация"}</h2>
         <button type="button" className="link" disabled={busy} onClick={() => dialog.current?.close()}>Закрыть</button>
       </div>
       {user ? <div className="profile-account">
-        <dl><dt>Логин</dt><dd>{user.username}</dd></dl>
+        <dl><dt>{user.email ? "Email" : "Логин"}</dt><dd>{user.login}</dd>
+          <dt>Дата регистрации</dt><dd>{user.created ? date(user.created) : "Нет данных"}</dd></dl>
+        <form className="profile-form" key={user.username} onSubmit={submit}>
+          <fieldset disabled={busy}>
+            <label htmlFor="display-name">Имя</label>
+            <input id="display-name" name="username" required minLength={2} maxLength={48} defaultValue={user.username} />
+            <label htmlFor="current-password">Текущий пароль для подтверждения</label>
+            <input id="current-password" type="password" name="password" required autoComplete="current-password" maxLength={128} />
+            <label htmlFor="new-password">Новый пароль · необязательно</label>
+            <input id="new-password" type="password" name="new_password" autoComplete="new-password" minLength={15} maxLength={128} />
+            <label htmlFor="repeat-password">Повторите новый пароль</label>
+            <input id="repeat-password" type="password" name="confirmation" autoComplete="new-password" minLength={15} maxLength={128} />
+            <p className="hint">Не менее 15 символов. Смена пароля завершит остальные сеансы.</p>
+            <button type="submit" className="primary">Сохранить изменения</button>
+            {saved && <p role="status">Изменения сохранены.</p>}
+          </fieldset>
+        </form>
         <button type="button" className="primary" disabled={busy} onClick={signOut}>
           {busy ? "Выходим…" : "Выйти"}
         </button>
@@ -86,10 +92,13 @@ export function Profile({ api }: { api: Api }) {
         <p className="hint">Карта и рейтинг доступны без аккаунта.</p>
         <form className="profile-form" key={mode} onSubmit={submit}>
           <fieldset disabled={busy}>
-            <label htmlFor="profile-username">Логин</label>
-            <input id="profile-username" name="username" autoComplete="username"
-              autoCapitalize="none" spellCheck={false} minLength={3} maxLength={32} required />
-            {mode === "register" && <p className="hint">От 3 до 32 букв, цифр или знаков . _ -</p>}
+            <label htmlFor="profile-username">{mode === "register" ? "Имя" : "Email или прежний логин"}</label>
+            <input id="profile-username" name="username" autoComplete={mode === "register" ? "name" : "username"}
+              autoCapitalize="none" spellCheck={false} minLength={2} maxLength={mode === "register" ? 48 : 254} required />
+            {mode === "register" && <>
+              <label htmlFor="profile-email">Email</label>
+              <input id="profile-email" name="email" type="email" autoComplete="email" required maxLength={254} />
+            </>}
             <label htmlFor="profile-password">Пароль</label>
             <input id="profile-password" name="password" type="password"
               autoComplete={mode === "login" ? "current-password" : "new-password"}
