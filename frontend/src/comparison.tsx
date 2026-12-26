@@ -36,7 +36,7 @@ export function Comparison({ data, districts, results, remove }: Props) {
     </tr>;
   }
   return <>
-    <p className="hint">✓ Лучшее значение среди выбранных районов. Для цены лучше меньше, для плотностей и оценок — больше. Цена влияет только на отбор.</p>
+    <p className="hint">✓ Лучшее значение среди выбранных районов. Для цены лучше меньше, для плотностей и оценок — больше. Цена влияет только на отбор. <a href="#sources">Источники данных</a></p>
     <div className="matrix" tabIndex={0} role="region" aria-label="Сравнительная таблица">
       <table>
         <thead><tr><th scope="col">Показатель</th>{districts.map(d => <th scope="col" key={d.id}>
@@ -55,6 +55,12 @@ export function Comparison({ data, districts, results, remove }: Props) {
           <tr><th colSpan={rows.length + 1}>Вклад в оценку, баллы из 100</th></tr>
           {data.groups.map(group => values(`${group} · ${share(rows[0].weights[group])}`,
             rows.map(r => r.contributions[group]), "max", true))}
+        </tbody>
+        <tbody>
+          <tr><th colSpan={rows.length + 1}>Обязательные требования</th></tr>
+          {data.requirements.map(label => <tr key={label}><th scope="row">{label}</th>
+            {districts.map(d => <td key={d.id}>{d.flags[label] == null ? "Нет данных" : d.flags[label] ? "Да" : "Нет"}</td>)}
+          </tr>)}
         </tbody>
         <tbody>
           <tr><th colSpan={rows.length + 1}>Плотность, объектов на км²</th></tr>

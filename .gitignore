@@ -5,3 +5,9 @@ dist/
 /data/accounts.sqlite3*
 /data/analytics.sqlite3*
 /data/processed/study-*.csv
+
+# Полные реестры содержат контактные данные. Для работы нужен только обезличенный слой.
+/data/raw/city/
+# Для локальной учебной работы. Исходная страница не распространяется.
+/data/raw/mskatlas/
+/data/processed/mskatlas-*.csv

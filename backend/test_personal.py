@@ -8,7 +8,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from .auth import AccountStore, COOKIE, password_digest
-from .data import GROUPS
+from .data import GROUPS, REQUIREMENTS
 from .main import app
 
 
@@ -54,7 +54,23 @@ class PersonalTests(unittest.TestCase):
         login["password"] = edit["new_password"]
         self.assertEqual(c.post(b+"login", json=login).status_code, 200)
 
+    def test_requirements_api(self):
+        c = self.client
+        data = c.get("/api/data").json()
+        self.assertEqual(data["requirements"], list(REQUIREMENTS))
+        for label in REQUIREMENTS:
+            response = c.post("/api/ranking", json=dict(self.settings, max_price=None, required=[label]))
+            self.assertEqual(response.status_code, 200)
+            rows = response.json()
+            self.assertEqual(sum(r["status"] == "eligible" for r in rows), data["report"]["confirmed"][label])
+            for row in rows:
+                if row["status"] != "eligible":
+                    self.assertEqual(row["status"], "missing")
+                    self.assertIn(label, row["reasons"][0])
+        self.assertEqual(c.post("/api/ranking", json=dict(self.settings, required=["Неизвестно"])).status_code, 422)
+
     def test_storage_and_isolation(self):
+        self.settings["required"] = list(REQUIREMENTS[:2])
         c, b = self.client, self.base
         first = self.register()
         for _ in range(2):

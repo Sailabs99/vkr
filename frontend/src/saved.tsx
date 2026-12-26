@@ -97,7 +97,7 @@ export function Saved({ current, data, selection, results, restore, ready }: {
       {!favorites.length && <p>Отметьте звёздочкой район в <Link path="/districts">каталоге</Link> или на карте.</p>}
       <div className="catalog-grid">{favorites.map(d => <article key={d.id} className="panel district-card">
         <div className="heading"><span>{d.area} округ</span>
-          <b className="score-pill">{display(results.get(d.id)?.score)}</b></div>
+          <b className="district-points">{display(results.get(d.id)?.score)}</b></div>
         <h3><Link path={districtPath(d)}>{d.name}</Link></h3><p>{priceText(d)}</p>
         <p className="hint">{results.get(d.id)?.reasons.join(". ")}</p>
         <Actions district={d} selection={selection} />

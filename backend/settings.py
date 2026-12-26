@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from .data import GROUPS, REQUIREMENTS, REQUIREMENT_ALIASES
+from .data import GROUPS, REQUIREMENTS
 from .ranking import normalize_weights
 
 
@@ -13,7 +13,7 @@ class Settings(BaseModel):
     required: list[str] = Field(default_factory=list)
 
     def checked(self, active):
-        required = list(dict.fromkeys(REQUIREMENT_ALIASES.get(label, label) for label in self.required))
+        required = list(dict.fromkeys(self.required))
         if set(self.weights) not in (set(GROUPS), set(active)):
             raise HTTPException(422, "Проверьте группы критериев.")
         if set(required) - set(REQUIREMENTS):

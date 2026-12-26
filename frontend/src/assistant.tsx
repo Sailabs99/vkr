@@ -83,7 +83,7 @@ export function Assistant({ page, panel, close, settings, apply }: Props) {
         <h3>Предпросмотр настроек</h3>
         {Object.entries(draft.weights).map(([group, weight]) => <label key={group}>
           <span>{group} · {display(settings.weights[group])} → <b>{display(weight)}</b></span>
-          <input type="range" min="0" max="100" aria-label={`Предложение · ${group}`} value={weight}
+          <input type="range" min="0" max="100" aria-label={`Предложение · ${group}`} value={weight} style={{ backgroundSize: weight + "% 3px" }}
             onChange={e => setPreview({...preview, weights: {...preview.weights, [group]: Number(e.target.value)}})} />
         </label>)}
         <label>Лимит, ₽/м² · сейчас {settings.max_price === null ? "без ограничения" : display(settings.max_price)}

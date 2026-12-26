@@ -1,7 +1,9 @@
+import { Icon } from "./icon";
 import { useState, type MouseEvent, type ReactNode } from "react";
 import type { Data, District, Result } from "./main";
 import { display, extremes } from "./comparison";
 import { Favorite } from "./account";
+import { PriceSource } from "./price-source";
 
 export const searchKey = (name: string) => name.toLowerCase().replaceAll("ё", "е").replace(/[^а-яa-z0-9]/g, "");
 export const districtPath = (d: District) => "/districts/" + encodeURIComponent(d.slug);
@@ -37,7 +39,7 @@ export function Actions({ district, selection }: { district: District; selection
     <Favorite id={district.district_id} name={district.name} />
     <button className="link" onClick={() => selection.locate(district.id)}>На карте</button>
     <button className="compare-pick" aria-pressed={added} disabled={!added && selection.compare.length >= 4}
-      onClick={() => selection.toggle(district.id)}>{added ? "✓ В сравнении" : "+ К сравнению"}</button>
+      onClick={() => selection.toggle(district.id)}><Icon name={added ? "check" : "plus"} />{added ? "В сравнении" : "К сравнению"}</button>
   </div>;
 }
 
@@ -106,6 +108,7 @@ export function Catalog({ visible, data, results, selection, pending, limit }: P
         <b role="status">Найдено {rows.length} из {data.districts.length}</b>
         <label><input type="checkbox" checked={onlyEligible} onChange={e => setOnlyEligible(e.target.checked)} /> Только подходящие</label>
         <span>{limit ? `Лимит ${display(Number(limit))} ₽/м²` : "Без лимита цены"}</span>
+        <span>Цены · <PriceSource data={data} /></span>
         <button className="link" onClick={() => {setQuery(""); setArea(""); setOnlyEligible(false); setSort("score"); setDescending(true);}}>Сбросить фильтры</button>
       </div>
       <p className="hint">Места соответствуют рейтингу на карте. Фильтры каталога не меняют оценки.
@@ -129,7 +132,7 @@ export function Catalog({ visible, data, results, selection, pending, limit }: P
         const high = row && extremes(row)?.high;
         return <article className="panel district-card" key={d.id}>
           <div className="heading"><span className="meta">{d.area} округ</span>
-            <b className="score-pill">{row?.score == null ? "Нет балла" : `${display(row.score)} / 100`}</b></div>
+            <b className="district-points">{row?.score == null ? "Нет балла" : `${display(row.score)} / 100`}</b></div>
           <h3><Link path={districtPath(d)}>{d.name}</Link></h3>
           <p>{priceText(d)}</p><p className="hint">{status(d)}</p>
           {metric ? <p className="hint">{metric.label} · {d.metrics[sort] == null ? "Нет данных" : `${display(d.metrics[sort])} / км²`}</p>

@@ -7,7 +7,8 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from .data import GROUPS, RAW, REGISTRY, district_areas
+from .data import GROUPS, RAW, REGISTRY, apply_prices
+from .prepare_city import addresses, classify, CoordinateError, checked_geometry
 from .ranking import evaluate, group_scores, metric_means
 from .snapshot import import_snapshot, read_snapshot
 from .study import write_table
@@ -32,21 +33,29 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(ids, {f["properties"]["district_id"] for f in geometry["features"]})
         self.assertEqual(len({d["slug"] for d in data["districts"]}), 125)
         self.assertEqual(sum(first["coverage"].values()), 1000)
-        self.assertEqual(len(first["skipped"]), 2)
-        self.assertEqual(first["areas"], 10)
+        self.assertEqual(len(first["skipped"]), 7)
+        self.assertEqual(first["areas"], 11)
         by_slug = {d["slug"]: d for d in data["districts"]}
+        self.assertEqual(by_slug["внуково"]["area"], "Новомосковский")
         self.assertEqual(by_slug["арбат"]["area"], "Центральный")
         self.assertEqual(by_slug["тёплый-стан"]["area"], "Юго-Западный")
         self.assertEqual(by_slug["крюково"]["area"], "Зеленоградский")
         self.assertTrue(all(d["area"] for d in data["districts"]))
 
     def test_area_join_requires_unique_complete_labels(self):
-        props = {"NAME": "Арбат", "TYPE_MO": "Муниципальный округ", "NAME_AO": "Центральный"}
-        feature = {"properties": props}
-        for features in ([], [feature, feature], [{"properties": {**props, "NAME_AO": ""}}],
-                         [{"properties": {**props, "NAME": "Беговой"}}]):
-            with self.subTest(features=features), self.assertRaises(ValueError):
-                district_areas({"features": features}, {"арбат"})
+        areas = [dict(Name=f"Округ {i}", Type="02", Kod=f"{i:02}00") for i in range(1, 13)]
+        district = dict(Name="район Арбат", Type="03", Kod="0101")
+        self.assertEqual(classify(areas + [district])["арбат"]["area"], "Округ 1")
+        for extra in [district, dict(district, Kod="0102"), dict(district, Name="Другой", Kod="9901")]:
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                classify(areas + [district, extra])
+
+    def test_register_addresses_and_coordinates(self):
+        row = {"ObjectAddress": [{"District": "район Арбат"}, {"District": "Арбат"}]}
+        self.assertEqual(addresses(row), {"арбат"})
+        self.assertEqual(addresses({"District": ["район Арбат", "Тверской район"]}), {"арбат", "тверской"})
+        with self.assertRaises(CoordinateError):
+            checked_geometry({"type": "Point", "coordinates": [55.7, 37.6]}, ("Point",))
 
     def test_means_include_zero_but_skip_unknowns(self):
         rows = [{"metrics": {"x": x, "y": None}} for x in (0, 8, None)]
@@ -55,7 +64,7 @@ class ImportTests(unittest.TestCase):
     def test_changed_source_and_invalid_import_preserve_original(self):
         original = import_snapshot(self.db)
         raw = self.root / "raw"
-        shutil.copytree(RAW, raw)
+        shutil.copytree(RAW, raw, ignore=shutil.ignore_patterns("city", "mskatlas"))
         metric = raw / "realstat" / "sport-count.csv"
         lines = metric.read_text(encoding="utf-8-sig").splitlines()
         name, _, unit = lines[1].split(",")
@@ -79,6 +88,18 @@ class ImportTests(unittest.TestCase):
             import_snapshot(self.db, registry=registry)
         self.assertFalse(self.db.exists())
 
+    def test_atlas_validation(self):
+        district = {"арбат": {"district_id": "msk-004"}}
+        row = {"Район": "Арбат", "district_id": "msk-004",
+               "Медиана предложения, ₽/м²": "886000", "Объявлений в выдаче": "369"}
+        for entries in [[], [row, row], [dict(row, district_id="msk-999")],
+                        [{**row, "Медиана предложения, ₽/м²": "0"}]]:
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                apply_prices(district, entries)
+        apply_prices(district, [row])
+        self.assertEqual(district["арбат"]["price"], 886000)
+        self.assertEqual(district["арбат"]["listing_count"], 369)
+
     def test_table_selection_matches_ranking_and_contributions(self):
         version = import_snapshot(self.db)["version"]
         data, _ = read_snapshot(self.db, version)
@@ -92,9 +113,11 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(len(table), 125)
         self.assertEqual({r["Версия"] for r in table}, {version})
         priced = [r for r in table if r["Медиана, ₽/м²"] and int(r["Медиана, ₽/м²"]) <= 400000]
-        self.assertEqual(len(priced), 8)
-        for group, leaders in [("Транспорт", ["Тёплый Стан", "Измайлово"]),
-                               ("Образование", ["Марьино", "Бибирево"])]:
+        atlas = data["metadata"]["sources"]["price"]["origin"] == "Атлас Москвы"
+        self.assertEqual(len(priced), 47 if atlas else 8)
+        answers = [("Транспорт", ["Текстильщики", "Зябликово"] if atlas else ["Тёплый Стан", "Измайлово"]),
+                   ("Образование", ["Северное Измайлово", "Зябликово"] if atlas else ["Марьино", "Бибирево"])]
+        for group, leaders in answers:
             with self.subTest(group=group):
                 ordered = sorted(priced, key=lambda r: -float(r[group].replace(",", ".")))
                 self.assertEqual([r["Район"] for r in ordered[:2]], leaders)

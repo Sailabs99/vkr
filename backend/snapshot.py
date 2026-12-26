@@ -8,26 +8,26 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .data import AREA_FILE, GROUPS, MAP_FILE, PRICE_FILE, RAW, REGISTRY, REQUIREMENTS, load_data
+from .data import CITY, GROUPS, SCHOOL_FILE, PRICE_FILE, RAW, REGISTRY, REQUIREMENTS, load_data, price_path
 from .ranking import prepare_model
+from .prepare_prices import PAGE_SHA256
 
 SOURCES = {
-    "areas": {"origin": "GIS-Lab / OpenStreetMap", "period": "2014-06-13",
-              "url": "https://wiki.gis-lab.info/w/Геоданные_по_АТД_Москвы",
-              "updated": None, "received": None, "unit": "название округа",
-              "terms": "Указать GIS-Lab и OpenStreetMap (ODbL)",
-              "usage": "Только историческое соответствие NAME и NAME_AO"},
     "densities": {"origin": "РеалСтат / OpenStreetMap", "url": "https://www.real-stats.ru/data/",
                   "terms": "Указать РеалСтат и OSM (ODbL). Условия публикации производной БД требуют сверки.",
                   "received": None},
-    "price": {"origin": "МетрЭксперт, вторичный рынок, 1–3 комнаты",
-              "url": "https://xn--e1aaogredfgg9i.xn--p1ai/issledovaniya/obyavleniya-i-sdelki-moskva-2026",
-              "period": "2026-10-12", "updated": None, "received": None,
-              "terms": "CC BY 4.0", "unit": "₽/м²", "aggregation": "Медиана цен предложения"},
-    "boundaries": {"origin": "OpenStreetMap / timurkanaz", "terms": "ODbL, указать OpenStreetMap",
-                   "url": "https://github.com/timurkanaz/Russia_geojson_OSM/blob/5af46d6dab9a502713611846892e4185f157dab7/GeoJson%27s/Cities/Москва_Moscow.geojson",
-                   "period": "2021", "updated": "2021-02-28", "received": None,
-                   "unit": "градусы WGS 84", "usage": "Только отображение, границы менялись"},
+    "price": {"origin": "Атлас Москвы", "primary": "Объявления Циана, вторичное жильё",
+              "url": "https://www.mskatlas.ru/housing.html", "primary_url": "https://www.cian.ru/",
+              "period": "2026-11-07", "updated": None, "received": "2026-12-26",
+              "version": "mskatlas-2026-11-07", "page_sha256": PAGE_SHA256,
+              "terms": "Локальная учебная работа с указанием источника. Открытая лицензия не подтверждена.",
+              "unit": "₽/м²", "aggregation": "Медиана цены предложения по выборке до 84 свежих объявлений на район",
+              "listing_count": "Число объявлений во всей выдаче на дату сбора"},
+    "schools": {"origin": "РеалСтат / RAEX топ-500 школ, 2025", "period": "2025",
+                "url": "https://www.real-stats.ru/data/export/msk/school-rating-score.csv",
+                "updated": "2026-06-29", "received": "2026-12-26", "unit": "балл",
+                "terms": "CC BY 4.0, указать РеалСтат и первоисточник",
+                "usage": "Только положительная сумма баллов подтверждает наличие в наборе РеалСтат."},
 }
 
 
@@ -40,11 +40,24 @@ def encode(value) -> str:
 
 
 def manifest(raw: Path, registry: Path) -> dict:
-    files = ["realstat/catalog.json", PRICE_FILE, MAP_FILE, AREA_FILE]
+    files = ["realstat/catalog.json", SCHOOL_FILE]
     files.extend(f"realstat/{key}.csv" for group in GROUPS.values() for key in group)
     paths = {name: raw / name for name in files}
     paths["districts.csv"] = registry
-    return {"schema": 2, "formula": "wsm-2", "groups": GROUPS, "sources": SOURCES,
+    paths[CITY.name] = CITY
+    prices = price_path(raw)
+    paths[prices.name] = prices
+    sources = {**SOURCES, **json.loads(CITY.read_bytes())["sources"]}
+    if prices != PRICE_FILE:
+        sources["price"] = {
+            "origin": "МетрЭксперт", "version": "metrexpert-2026-10-12",
+            "url": "https://xn--e1aaogredfgg9i.xn--p1ai/issledovaniya/obyavleniya-i-sdelki-moskva-2026",
+            "period": "2026-10-12", "updated": None, "received": None,
+            "terms": "CC BY 4.0", "unit": "₽/м²",
+            "aggregation": "Медиана цен предложения на вторичные 1–3-комнатные квартиры",
+            "listing_count": "Число объявлений в выборке",
+        }
+    return {"schema": 4, "formula": "wsm-2", "groups": GROUPS, "sources": sources,
             "requirements": list(REQUIREMENTS),
             "sha256": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}}
 
@@ -63,6 +76,8 @@ def import_snapshot(path: Path, raw: Path = RAW, registry: Path = REGISTRY) -> d
         "version": version, "districts": len(districts), "polygons": len(geometry["features"]),
         "areas": len({d["area"] for d in districts}),
         "skipped": geometry["skipped"], "prices": sum(d["price"] is not None for d in districts),
+        "city_audit": geometry["audit"],
+        "confirmed": {label: sum(d["flags"][label] is True for d in districts) for label in REQUIREMENTS},
         "coverage": coverage, "active": model.active, "disabled": model.disabled,
         "disabled_groups": [group for group in GROUPS if group not in model.active],
     }

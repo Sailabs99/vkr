@@ -1,3 +1,4 @@
+import { Icon } from "./icon";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 export type User = { id: number; username: string; email: string | null; login: string; created: number | null };
@@ -97,5 +98,5 @@ export function Favorite({ id, name }: { id: string; name: string }) {
     finally { setBusy(false); }
   }
   return <button className="favorite" title={label} aria-label={`${label} · ${name}`}
-    aria-pressed={chosen} disabled={busy} onClick={toggle}>{chosen ? "★" : "☆"}</button>;
+    aria-pressed={chosen} disabled={busy} onClick={toggle}><Icon name="star" /></button>;
 }

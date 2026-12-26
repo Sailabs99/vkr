@@ -1,7 +1,7 @@
 import unittest
 from collections import Counter
 
-from .data import GROUPS, REQUIREMENTS, district_key, load_data
+from .data import PRICE_FILE, GROUPS, REQUIREMENTS, district_key, load_data, presence, SCHOOL, CLINIC, TRANSPORT
 from .ranking import evaluate, group_scores, normalize, normalize_weights, prepare_model
 
 
@@ -92,13 +92,32 @@ class RankingTests(unittest.TestCase):
 class SnapshotTests(unittest.TestCase):
     def test_density_does_not_confirm_presence_or_absence(self):
         districts, _, _ = load_data()
-        self.assertFalse(REQUIREMENTS)
-        values = [d["metrics"]["transit-count"] for d in districts]
-        self.assertIn(0, values)
-        self.assertGreater(max(values), 0)
-        for district in districts:
-            self.assertIsNone(district["flags"]["Станции или крупные транспортные узлы"])
-            self.assertTrue(all(flag is None for flag in district["flags"].values()))
+        empty = dict.fromkeys(["metro", "rail", "sport", "adult", "child", "park"])
+        self.assertTrue(all(v is None for v in presence(empty, 0).values()))
+        flags = presence(dict(empty, rail=1, child=2), 1.5)
+        for label in (TRANSPORT, CLINIC, SCHOOL):
+            self.assertIs(flags[label], True)
+        for d in districts:
+            self.assertEqual(set(d["flags"]), set(REQUIREMENTS))
+            self.assertEqual(d["flags"], presence(d["infrastructure"], d["school_score"]))
+
+    def test_real_requirements_intersect_without_rescaling(self):
+        districts, _, _ = load_data()
+        scores = group_scores(districts, GROUPS)
+        weights = dict.fromkeys(GROUPS, 50)
+        baseline = {r["id"]: r["score"] for r in evaluate(districts, scores, weights)}
+        for labels, count in zip([(k,) for k in REQUIREMENTS] + [REQUIREMENTS],
+                                 [115, 92, 125, 109, 122, 75], strict=True):
+            admitted = {d["id"] for d in districts if all(d["flags"][k] for k in labels)}
+            self.assertEqual(len(admitted), count)
+            for limit in [None, 400_000]:
+                rows = evaluate(districts, scores, weights, max_price=limit, required=labels)
+                expected = {d["id"] for d in districts if d["id"] in admitted
+                            and (limit is None or d["price"] is not None and d["price"] <= limit)}
+                self.assertEqual({r["id"] for r in rows if r["rank"] is not None}, expected)
+                if labels == REQUIREMENTS and limit is not None:
+                    self.assertEqual(len(expected), 28 if PRICE_FILE.is_file() else 7)
+                self.assertEqual({r["id"]: r["score"] for r in rows}, baseline)
 
     def test_budget_coverage_and_unchanged_scores(self):
         districts, _, _ = load_data()
@@ -107,11 +126,17 @@ class SnapshotTests(unittest.TestCase):
         baseline = evaluate(districts, scores, weights)
         self.assertTrue(all(row["status"] == "eligible" for row in baseline))
         expected = {row["id"]: row["score"] for row in baseline}
-        for limit, eligible in [(1, 0), (400_000, 8), (1_000_000, 20)]:
+        if PRICE_FILE.is_file():
+            cases = [(1, 0), (399_999, 46), (400_000, 47), (1_000_000, 124), (1_152_000, 125)]
+            missing = 0
+        else:
+            cases = [(1, 0), (400_000, 8), (1_000_000, 20)]
+            missing = 105
+        for limit, eligible in cases:
             with self.subTest(limit=limit):
                 rows = evaluate(districts, scores, weights, max_price=limit)
                 self.assertEqual(Counter(row["status"] for row in rows),
-                                 Counter(eligible=eligible, excluded=20 - eligible, missing=105))
+                                 Counter(eligible=eligible, excluded=125 - eligible - missing, missing=missing))
                 self.assertEqual({row["id"]: row["score"] for row in rows}, expected)
 
     def test_real_geometry_and_statistics_match(self):
@@ -121,7 +146,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(len(geography["features"]), 125)
         self.assertEqual({d["id"] for d in districts},
                          {f["properties"]["id"] for f in geography["features"]})
-        self.assertEqual(sum(d["price"] is not None for d in districts), 20)
+        self.assertEqual(sum(d["price"] is not None for d in districts), 125 if PRICE_FILE.is_file() else 20)
         self.assertEqual(len(metrics), 8)
         weights = dict.fromkeys(GROUPS, 50)
         scores = group_scores(districts, GROUPS)

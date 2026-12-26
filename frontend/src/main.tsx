@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import L from "leaflet";
 import type { FeatureCollection } from "geojson";
 import { Profile } from "./profile";
+import { PriceSource } from "./price-source";
 import { Icon } from "./icon";
 import { Comparison, display, extremes, share } from "./comparison";
 import { Catalog, Link, districtPath, navigate, searchKey, slugFromPath } from "./catalog";
@@ -13,7 +14,11 @@ import { Assistant } from "./assistant";
 import "leaflet/dist/leaflet.css";
 import "./style.css";
 
-export type District = { id: string; district_id: string; name: string; area: string; slug: string; metrics: Record<string, number | null>; price: number | null; listing_count: number | null };
+export type District = {
+  flags: Record<string, boolean | null>;
+  infrastructure: Record<"metro" | "rail" | "adult" | "child" | "sport" | "park", number | null>;
+  school_score: number;
+  id: string; district_id: string; name: string; area: string; slug: string; metrics: Record<string, number | null>; price: number | null; listing_count: number | null };
 export type Result = {
   weights: Record<string, number>;
   group_scores: Record<string, number | null>;
@@ -27,9 +32,10 @@ export type Result = {
 };
 type Metric = { label: string; updated: string; source: string; direction: "min" | "max" };
 export type Data = {
+  metadata: { sources: { price: { url: string; origin: string; period: string; primary_url?: string } } };
   means: Record<string, number | null>;
   version: string;
-  report: { active: Record<string, string[]>; disabled: Record<string, string>; disabled_groups: string[] };
+  report: { confirmed: Record<string, number>; active: Record<string, string[]>; disabled: Record<string, string>; disabled_groups: string[] };
   districts: District[]; groups: string[]; requirements: string[]; metrics: Record<string, Metric>;
 };
 const versionError = "Набор данных изменился. Обновите страницу для нового расчёта.";
@@ -336,14 +342,26 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
       ? `dashboard map-view${settingsOpen ? "" : " hide-settings"}${rankingOpen ? "" : " hide-ranking"}`
       : "dashboard district-layout"}>
       <aside className="panel settings" id="settings" hidden={onMap && !settingsOpen}>
-        <div className="heading"><h2>{onMap ? "Критерии" : "Настройки"}</h2><button className="link" title="Сбросить" aria-label="Сбросить" onClick={() => {
+        <div className="heading"><h2>Критерии</h2><button className="link" title="Сбросить" aria-label="Сбросить" onClick={() => {
           setWeights(defaults); setPrice(""); setRequired([]);
-        }}>{onMap ? <Icon name="reset" /> : "Сбросить"}</button></div>
-        <div className={onMap ? "save-settings" : undefined}>
-          {onMap && <Icon name="bookmark" />}
+        }}><Icon name="reset" /></button></div>
+        <div className="save-settings">
+          <Icon name="bookmark" />
           <SaveForm key={user?.id} settings={settings} districts={[]} disabled={!ready} />
         </div>
-        <h3 className={onMap ? "visually-hidden" : undefined}>Важность критериев</h3>
+        <details className="requirements">
+          <summary>Обязательные требования{required.length > 0 && <strong> · {required.length}</strong>}</summary>
+          <p className="hint" id="require-hint">Нужны все отмеченные условия. Числа показывают, в скольких районах из {data.districts.length} есть подтверждение.</p>
+          {data.requirements.map(label => <label className="check" key={label}>
+            <input type="checkbox" checked={required.includes(label)} aria-describedby="require-hint"
+              onChange={event => setRequired(event.target.checked
+                ? [...required, label] : required.filter(item => item !== label))} />
+            {label}<span>{data.report.confirmed[label]}</span>
+          </label>)}
+          <p className="hint">Без подтверждения район не получает места. Балл не меняется.</p>
+          {required.length > 0 && <button className="link" onClick={() => setRequired([])}>Снять требования</button>}
+        </details>
+        <h3 className="visually-hidden">Важность критериев</h3>
         {Object.entries(data.report.disabled).map(([id, reason]) =>
           <p key={id} className="hint">Показатель «{data.metrics[id].label}» исключён. {reason}.</p>)}
         {data.report.disabled_groups.length > 0 &&
@@ -367,21 +385,10 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
           aria-label="Лимит цены за м²" aria-valuetext={price ? `${display(Number(price))} ₽/м²` : "Без ограничения"}
           value={sliderPrice}
           onChange={event => setPrice(event.target.value === "0" ? "" : event.target.value)} />
-        <p className="hint" id="price-note">Медиана цен в объявлениях на 12.10.2026 известна для {priced} из {data.districts.length} районов.
-          {price === "" ? " Без лимита цена не влияет на отбор." : " С лимитом районы без цены не попадают в рейтинг."}</p>
+        <p className="hint" id="price-note">Медиана цен предложения на вторичном рынке · {priced} из {data.districts.length} районов.
+          <br /><PriceSource data={data} />
+          {priced < data.districts.length && <><br />При заданном лимите районы без цены остаются без места.</>}</p>
         <p className="hint">Лимит не меняет баллы. Медиана не гарантирует, что найдётся квартира в пределах бюджета.</p>
-        {data.requirements.length > 0 ? <>
-        <h3>Обязательные требования</h3>
-        {data.requirements.map(label => <label className="check" key={label}>
-          <input type="checkbox" checked={required.includes(label)} onChange={event => setRequired(event.target.checked
-            ? [...required, label] : required.filter(requirement => requirement !== label))} />{label}
-        </label>)}
-        <p className="hint">Район должен соответствовать всем отмеченным требованиям.</p>
-        </> : <>
-          <h3>Инфраструктура</h3>
-          <p className="hint">Веса учитывают плотность объектов на км². По ней нельзя узнать, есть ли рядом с домом метро или парк.</p>
-          <p className="hint">В этом наборе нет подтверждённых данных о наличии объектов по районам, поэтому отбор по ним недоступен.</p>
-        </>}
       </aside>
       {!onMap ? (pageDistrict
         ? <DistrictPage data={data} district={pageDistrict} row={byId.get(pageDistrict.id)}
@@ -401,7 +408,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
           <span className="scale"><span>0</span>{colors.map(fill => <i key={fill} style={{ background: fill }} />)}<span>100</span></span>
           <span><i style={{ background: excludedColor }} /> Не подходит</span>
           <span><i className="hatched" /> Нет данных</span>
-          <span className="meta">Границы OSM · 2021</span>
+          <span className="meta">Границы OSM · 2026</span>
           <button className="link" aria-expanded={chatOpen} onClick={() => setChatOpen(!chatOpen)}><Icon name="chat" />Чат с помощником</button>
         </div>
       </section>
@@ -442,8 +449,7 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
         <Favorite id={selected.district_id} name={selected.name} />
         <p>{resultLabel(selectedResult)}</p>
         {(selected.price != null || price === "" || !selectedResult) &&
-          <p>Медиана цены предложения за м² · {selected.price == null ? "нет данных" : `${display(selected.price)} ₽ · ${selected.listing_count} объявлений · 12.10.2026`}</p>}
-        {selected.id === "хорошевомневники" && <p className="hint">В выборку по району попали новые дорогие корпуса, это могло повысить медиану.</p>}
+          <p>Медиана цены предложения за м² · {selected.price == null ? "нет данных" : `${display(selected.price)} ₽`} · <PriceSource data={data} /></p>}
         <button className="primary" disabled={compare.length === 4 && !compare.includes(selected.id)}
           onClick={() => toggleDistrict(selected.id)}>{compare.includes(selected.id) ? "Убрать из сравнения" : "Добавить к сравнению"}</button>
         {compare.length === 4 && !compare.includes(selected.id) && <p className="hint">В сравнении уже четыре района.</p>}
@@ -469,11 +475,20 @@ function Dashboard({ data, geometry }: { data: Data; geometry: FeatureCollection
     </main>}
     <footer className="source-wrap">
       <section className="panel detail sources" id="sources"><h2>Источники данных</h2>
-        <p>Округа · <a href="https://wiki.gis-lab.info/w/Геоданные_по_АТД_Москвы">GIS-Lab и OpenStreetMap</a>, 13.06.2014. Для каталога использованы только названия округов. Принадлежность на текущую дату не проверялась.</p>
+        <p>Округа · <a href="https://data.mos.ru/opendata/2039">ОМК ТЕ Москвы</a>, 03.02.2025. В выборке {data.districts.length} из 132 районов. Внуково относится к Новомосковскому округу.</p>
+        <p>Обязательные требования · открытые данные Правительства Москвы за 2026 год. Учитываем действующие входы и выходы <a href="https://data.mos.ru/opendata/624">метро</a> и <a href="https://data.mos.ru/opendata/62890">ж/д</a>,
+          действующие поликлиники для <a href="https://data.mos.ru/opendata/503">взрослых</a> или <a href="https://data.mos.ru/opendata/505">детей</a>,
+          записи о <a href="https://data.mos.ru/opendata/629">спортивных объектах</a> и <a href="https://data.mos.ru/opendata/1465">парковых территориях</a>.</p>
+        <p>Школы · положительная сумма баллов по <a href="https://www.real-stats.ru/reyting/msk/school-rating-score/">данным РеалСтат о топ-500 RAEX за 2025 год</a>. Нулевой балл не подтверждает отсутствие школы.</p>
         <p className="hint" title={data.version}>Версия данных · {data.version.slice(0, 12)}</p>
         <p>Плотность объектов · <a href="https://www.real-stats.ru/data/">РеалСтат</a>, данные <a href="https://www.openstreetmap.org/copyright">OpenStreetMap (ODbL)</a> от 28.06.2026. Плотность измеряется в объектах на км².</p>
-        <p>Границы · OpenStreetMap, <a href="https://github.com/timurkanaz/Russia_geojson_OSM">слой 2021 года</a>. Например, границы Внукова и Южного Бутова менялись в 2024 году. Плотности взяты из таблиц источника, площадь по этой карте для них не пересчитывается.</p>
-        <p>Цены предложения · <a href="https://xn--e1aaogredfgg9i.xn--p1ai/issledovaniya/obyavleniya-i-sdelki-moskva-2026">МетрЭксперт</a>, 12.10.2026. Снимок объявлений о 1–3-комнатных квартирах на вторичном рынке. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
+        <p>Границы · © OpenStreetMap, <a href="https://geo2day.com/russia/central_federal_district/moscow.html">выгрузка Geo2day от 26.12.2026</a>. Контуры используются для карты и привязки транспортных выходов. Плотности взяты у РеалСтат. Названия районов в разных источниках могут относиться к разным границам.</p>
+        <p>Цены предложения · <PriceSource data={data} />. {data.metadata.sources.price.primary_url
+          ? <>Для каждого района Атлас рассчитал медиану цены за м²
+          по выборке до 84 свежих объявлений о продаже вторичного жилья на <a href={data.metadata.sources.price.primary_url}>Циане</a>.
+          Данные используются в учебном проекте.</>
+          : <>Медианы для 1–3-комнатных квартир на вторичном рынке. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</>}
+          {" "}Цена сделки может отличаться.</p>
       </section>
     </footer>
   </>;
